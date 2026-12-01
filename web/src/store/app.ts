@@ -188,7 +188,7 @@ export const useApp = create<AppState>((set, get) => {
             }
             const last = msg.path[msg.path.length - 1] as string;
             node[last] = `${(node[last] as string) || ''}${msg.text}`;
-            return clone as Item;
+            return clone as unknown as Item;
           }
           return { ...x, [msg.field]: `${(x as unknown as Record<string, string>)[msg.field] || ''}${msg.text}` } as Item;
         });
