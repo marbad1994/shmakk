@@ -1119,11 +1119,21 @@ class ChatManager {
             else if (ev.type === 'team_start') {
               teamItem = this._add(conv, {
                 type: 'team', topology: ev.topology, reason: ev.reason, source: ev.source,
-                agents: ev.agents.map((a) => ({ ...a, status: 'pending' })),
+                agents: ev.agents.map((a) => ({ ...a, status: 'pending', output: '' })),
               });
               this._activity(conv, `team of ${ev.agents.length} working`);
+            } else if (ev.type === 'team_agent_output' && teamItem && teamItem.agents[ev.index]) {
+              const agent = teamItem.agents[ev.index];
+              agent.output = (agent.output || '') + ev.chunk;
+              this.ctx.broadcast({ t: 'delta', convId: conv.id, id: teamItem.id, field: 'output', text: ev.chunk, path: ['agents', ev.index, 'output'] });
+              this._persistSoon(conv);
             } else if (ev.type === 'team_agent' && teamItem && teamItem.agents[ev.index]) {
-              Object.assign(teamItem.agents[ev.index], { status: ev.status, error: ev.error || null, toolCount: ev.toolCount, elapsed: ev.elapsed, skillUsed: ev.skill });
+              const agent = teamItem.agents[ev.index];
+              const updates = { status: ev.status, error: ev.error || null, toolCount: ev.toolCount, elapsed: ev.elapsed, skillUsed: ev.skill };
+              // Prefer live-streamed output; use the final snapshot as a fallback
+              // only when no chunks were streamed (e.g. the agent produced nothing).
+              if (ev.output != null && !agent.output) updates.output = ev.output;
+              Object.assign(agent, updates);
               this._touch(conv, teamItem);
             } else if (ev.type === 'team_note') {
               this._notice(conv, ev.text, ev.level || 'info');

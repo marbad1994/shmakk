@@ -362,6 +362,16 @@ function Step({ item }: { item: StepItem }) {
 }
 
 function Team({ item }: { item: TeamItem }) {
+  const [selected, setSelected] = useState<number | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const running = item.agents.findIndex((a) => a.status === 'running');
+  const active = selected ?? (running !== -1 ? running : item.agents.length ? item.agents.length - 1 : 0);
+  const agent = item.agents[active];
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [agent?.output]);
+
   return (
     <Card>
       <div className="flex items-center gap-2.5 border-b border-line px-3.5 py-2.5 font-semibold">
@@ -372,16 +382,42 @@ function Team({ item }: { item: TeamItem }) {
       <div className="grid gap-1.5 p-3">
         {item.reason ? <p className="m-0 mb-1 text-[13px] text-dim">{item.reason}</p> : null}
         {item.agents.map((a, i) => (
-          <div key={i} className="grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-0.5 rounded-[10px] border border-line bg-sunken px-2.5 py-2">
-            <span className="font-mono text-xs font-semibold uppercase tracking-wide text-violet">{item.topology === 'pipeline' ? `${i + 1}. ` : ''}{a.role}</span>
+          <button
+            key={i}
+            type="button"
+            onClick={() => setSelected((cur) => (cur === i ? null : i))}
+            aria-expanded={active === i}
+            className={cn(
+              'grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-0.5 rounded-[10px] border px-2.5 py-2 text-left transition-colors',
+              active === i ? 'border-violet/45 bg-violet/5' : 'border-line bg-sunken hover:border-line-strong',
+            )}
+          >
+            <span className="flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wide text-violet">
+              <ChevronRight className={cn('size-3.5 text-faint transition-transform', active === i && 'rotate-90')} />
+              {item.topology === 'pipeline' ? `${i + 1}. ` : ''}{a.role}
+            </span>
             <span className={cn('inline-flex items-center gap-1.5 font-mono text-[11.5px] text-faint', a.status === 'done' && 'text-accent', a.status === 'error' && 'text-danger')}>
               {a.status === 'running' ? <Spinner className="size-3" /> : null}
               {a.status === 'done' ? `done · ${a.toolCount ?? 0} tools · ${a.elapsed ?? 0}s` : a.status === 'error' ? (a.error || 'failed') : a.status}
             </span>
             <span className="col-span-2 text-[13px] text-dim">{a.task}</span>
-          </div>
+          </button>
         ))}
       </div>
+      {agent ? (
+        <div className="overflow-hidden border-t border-line">
+          <div className="flex items-center gap-2 bg-panel px-3 py-1.5">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-wide text-violet">{agent.role}</span>
+            <span className="min-w-0 flex-1 truncate text-[12px] text-faint">{agent.task}</span>
+            <Button variant="ghost" size="icon-sm" aria-label="Close agent output" onClick={() => setSelected(null)}>
+              <X className="size-3.5" />
+            </Button>
+          </div>
+          <div ref={scrollRef} className="max-h-80 overflow-auto px-3 py-2">
+            {agent.output ? <Ansi text={agent.output} /> : <span className="text-[12.5px] text-faint">No output yet…</span>}
+          </div>
+        </div>
+      ) : null}
     </Card>
   );
 }

@@ -175,7 +175,23 @@ export const useApp = create<AppState>((set, get) => {
       case 'delta': {
         const list = get().items[msg.convId];
         if (!list) return;
-        const next = list.map((x) => (x.id === msg.id ? ({ ...x, [msg.field]: `${(x as unknown as Record<string, string>)[msg.field] || ''}${msg.text}` } as Item) : x));
+        const next = list.map((x) => {
+          if (x.id !== msg.id) return x;
+          if (msg.path && msg.path.length) {
+            const clone = { ...x } as unknown as Record<string, unknown>;
+            let node = clone;
+            for (let k = 0; k < msg.path.length - 1; k++) {
+              const key = msg.path[k] as string;
+              const child = node[key];
+              node[key] = Array.isArray(child) ? [...(child as unknown[])] : { ...(child as Record<string, unknown>) };
+              node = node[key] as Record<string, unknown>;
+            }
+            const last = msg.path[msg.path.length - 1] as string;
+            node[last] = `${(node[last] as string) || ''}${msg.text}`;
+            return clone as Item;
+          }
+          return { ...x, [msg.field]: `${(x as unknown as Record<string, string>)[msg.field] || ''}${msg.text}` } as Item;
+        });
         set((s) => ({ items: { ...s.items, [msg.convId]: next } }));
         break;
       }

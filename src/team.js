@@ -417,6 +417,7 @@ async function runSubAgent({
   model = null,
   sessionId = null,    // for session journaling / file-touch recording
   scope = null,
+  onChunk = null,      // optional: forward each write() chunk live (for GUI progress)
 }) {
   // Step 1: figure out which skill file to load.
   // Explicit `skill` param wins; otherwise map role → skill via ROLE_TO_SKILL;
@@ -449,7 +450,7 @@ async function runSubAgent({
   const profile = (loaded && loaded.profile) || (roster && roster.profile) || 'balanced';
 
   const lines = [];
-  const bufWrite = (s) => lines.push(s);
+  const bufWrite = (s) => { lines.push(s); if (onChunk) { try { onChunk(s); } catch {} } };
   let toolCount = 0;
 
   // Sub-agents: auto-accept safe and uncertain tools within their domain.
@@ -655,6 +656,7 @@ async function runPipelineAgents({ agents, overallInput, roots, signal, mcpManag
       model,
       sessionId,
       scope,
+      onChunk: emit ? (chunk) => emit({ type: 'team_agent_output', index: results.length, role: a.role, chunk }) : null,
     });
 
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -663,7 +665,7 @@ async function runPipelineAgents({ agents, overallInput, roots, signal, mcpManag
     const info = result.error
       ? result.error
       : `done · ${result.toolCount} tool calls · ${elapsed}s${skillTag}`;
-    if (emit) emit({ type: 'team_agent', index: results.length, role: result.role, status: result.error ? 'error' : 'done', error: result.error || null, toolCount: result.toolCount, elapsed: Number(elapsed), skill: result.skillUsed || null });
+    if (emit) emit({ type: 'team_agent', index: results.length, role: result.role, status: result.error ? 'error' : 'done', error: result.error || null, toolCount: result.toolCount, elapsed: Number(elapsed), skill: result.skillUsed || null, output: result.output || '' });
     else write(`\x1b[36m[shmakk · ${result.role}]\x1b[0m ${icon} ${info}\r\n`);
 
     results.push(result);
@@ -701,6 +703,7 @@ async function runParallelAgents({ agents, overallInput, roots, signal, mcpManag
         model,
         sessionId,
         scope,
+        onChunk: emit ? (chunk) => emit({ type: 'team_agent_output', index, role: a.role, chunk }) : null,
       });
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
       const icon = result.error ? '\x1b[31m✗\x1b[0m' : '\x1b[32m✓\x1b[0m';
@@ -708,7 +711,7 @@ async function runParallelAgents({ agents, overallInput, roots, signal, mcpManag
       const info = result.error
         ? result.error
         : `done · ${result.toolCount} tool calls · ${elapsed}s${skillTag}`;
-      if (emit) emit({ type: 'team_agent', index, role: result.role, status: result.error ? 'error' : 'done', error: result.error || null, toolCount: result.toolCount, elapsed: Number(elapsed), skill: result.skillUsed || null });
+      if (emit) emit({ type: 'team_agent', index, role: result.role, status: result.error ? 'error' : 'done', error: result.error || null, toolCount: result.toolCount, elapsed: Number(elapsed), skill: result.skillUsed || null, output: result.output || '' });
       else write(`\x1b[36m[shmakk · ${result.role}]\x1b[0m ${icon} ${info}\r\n`);
       return result;
     }),

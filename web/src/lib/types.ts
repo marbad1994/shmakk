@@ -30,7 +30,7 @@ export interface PlanItem extends Base { type: 'plan'; plan: Plan; planId?: stri
 export interface StepItem extends Base { type: 'step'; index: number; total: number; title: string; description?: string }
 export interface TeamAgent {
   role: string; task: string; fileScope?: string | null; status: string; error?: string | null;
-  toolCount?: number; elapsed?: number; skillUsed?: string | null;
+  toolCount?: number; elapsed?: number; skillUsed?: string | null; output?: string;
 }
 export interface TeamItem extends Base { type: 'team'; topology: string; reason?: string; source?: string; agents: TeamAgent[] }
 export interface ShellItem extends Base {
@@ -171,7 +171,7 @@ export interface Bootstrap {
 export type ServerMsg =
   | { t: 'hello'; version: string; workspace: string }
   | { t: 'item'; convId: string; item: Item; node?: string }
-  | { t: 'delta'; convId: string; id: string; field: string; text: string; node?: string }
+  | { t: 'delta'; convId: string; id: string; field: string; text: string; node?: string; path?: (string | number)[] }
   | { t: 'remove'; convId: string; id: string; node?: string }
   | { t: 'run'; convId: string; running: boolean; activity?: string; node?: string }
   | { t: 'conv'; conv: ConvMeta; node?: string }
