@@ -1,16 +1,16 @@
-// Macros: a trigger word that runs something.
+// Makkros: a trigger word that runs something.
 //
-// A macro is reached three ways:
+// A makkro is reached three ways:
 //   1. the trigger word alone in a message:            "deploy"
-//   2. the trigger word at the end of a sentence:      "bump the version then run the deploy macro"
-//   3. offered as a Run macro / Cancel question when    askWhen: "after git push to main or dev"
-//      the instruction on the macro matches a command
+//   2. the trigger word at the end of a sentence:      "bump the version then run the deploy makkro"
+//   3. offered as a Run makkro / Cancel question when    askWhen: "after git push to main or dev"
+//      the instruction on the makkro matches a command
 //
-// What a macro does is one of two things:
+// What a makkro does is one of two things:
 //   • kind 'automation' — starts a saved automation (src/webui/automations.js)
 //     in its own conversation; the automation's steps do the work;
 //   • kind 'commands' — runs a short list of shell commands in the conversation
-//     the macro was triggered from.
+//     the makkro was triggered from.
 
 const fs = require('fs');
 const path = require('path');
@@ -27,15 +27,28 @@ const STOP = new Set([
   'a', 'an', 'the', 'after', 'before', 'when', 'whenever', 'if', 'then', 'or', 'and', 'to', 'on', 'of',
   'it', 'its', 'is', 'are', 'was', 'were', 'be', 'been', 'has', 'have', 'had', 'do', 'does', 'did',
   'me', 'i', 'you', 'my', 'your', 'that', 'this', 'there', 'here', 'for', 'in', 'at', 'from', 'with',
-  'ask', 'run', 'runs', 'macro', 'once', 'any', 'every', 'each', 'just', 'only', 'successfully', 'done',
+  'ask', 'run', 'runs', 'makkro', 'once', 'any', 'every', 'each', 'just', 'only', 'successfully', 'done',
 ]);
 
-class MacroError extends Error {}
+class MakkroError extends Error {}
 
 // ── store ───────────────────────────────────────────────────────────────────
 
-function filePath() { return path.join(store.stateDir(), 'macros.json'); }
-function load() { try { const l = JSON.parse(fs.readFileSync(filePath(), 'utf8')); return Array.isArray(l) ? l : []; } catch { return []; } }
+const OLD_PATH = () => path.join(store.stateDir(), 'macros.json'); // pre-rename (Macros → Makkros)
+function filePath() { return path.join(store.stateDir(), 'makkros.json'); }
+function load() {
+  try {
+    const l = JSON.parse(fs.readFileSync(filePath(), 'utf8'));
+    return Array.isArray(l) ? l : [];
+  } catch {
+    // One-time migration from the pre-rename "macros.json". The next save()
+    // writes the list to makkros.json; the old file is left in place and ignored.
+    try {
+      const l = JSON.parse(fs.readFileSync(OLD_PATH(), 'utf8'));
+      return Array.isArray(l) ? l : [];
+    } catch { return []; }
+  }
+}
 function save(list) {
   try {
     fs.mkdirSync(path.dirname(filePath()), { recursive: true });
@@ -47,9 +60,9 @@ function save(list) {
 
 // ── trigger matching ────────────────────────────────────────────────────────
 
-// "then run the deploy macro" / "run deploy macro" — the trigger word sits at
+// "then run the deploy makkro" / "run deploy makkro" — the trigger word sits at
 // the end of a normal request, and everything before it becomes the input.
-const RUN_MACRO = /(?:^|[\s,;:—–-])(?:and\s+)?(?:then\s+)?run\s+(?:the\s+)?["“']?([^"”']{1,60}?)["”']?\s+macro\b[.!]?$/i;
+const RUN_MAKKRO = /(?:^|[\s,;:—–-])(?:and\s+)?(?:then\s+)?run\s+(?:the\s+)?["“']?([^"”']{1,60}?)["”']?\s+makkro\b[.!]?$/i;
 
 function nameOnly(text) {
   return String(text || '')
@@ -101,15 +114,15 @@ function conditionMatches(cond, cmd) {
 
 function normalizeTrigger(value) {
   const t = String(value == null ? '' : value).trim().replace(/^\/+/, '').replace(/\s+/g, ' ');
-  if (!t) throw new MacroError('A macro needs a trigger word.');
-  if (t.length > MAX_TRIGGER) throw new MacroError(`Keep the trigger word under ${MAX_TRIGGER} characters.`);
-  if (!/^[\w][\w .'-]*$/u.test(t)) throw new MacroError('Use letters, digits, spaces, dots, dashes or underscores in the trigger word.');
+  if (!t) throw new MakkroError('A makkro needs a trigger word.');
+  if (t.length > MAX_TRIGGER) throw new MakkroError(`Keep the trigger word under ${MAX_TRIGGER} characters.`);
+  if (!/^[\w][\w .'-]*$/u.test(t)) throw new MakkroError('Use letters, digits, spaces, dots, dashes or underscores in the trigger word.');
   return t;
 }
 
 // ── workspace scope ─────────────────────────────────────────────────────────
 
-// A macro with no workspaces fires anywhere. One or more limits it to those
+// A makkro with no workspaces fires anywhere. One or more limits it to those
 // directories, compared as resolved paths so "~/repos/x" and "/home/me/repos/x"
 // are the same workspace.
 function normalizeWorkspaces(value) {
@@ -126,9 +139,9 @@ function normalizeWorkspaces(value) {
   return out;
 }
 
-// Is this macro allowed to fire in the given workspace? No list = anywhere.
-function inScope(macro, workspace) {
-  const scoped = (macro && macro.workspaces) || [];
+// Is this makkro allowed to fire in the given workspace? No list = anywhere.
+function inScope(makkro, workspace) {
+  const scoped = (makkro && makkro.workspaces) || [];
   if (!scoped.length) return true;
   if (!workspace) return false;
   let here = String(workspace);
@@ -154,12 +167,12 @@ function normalize(patch, base) {
   if (typeof patch.enabled === 'boolean') m.enabled = patch.enabled;
 
   if (!m.name) m.name = m.trigger;
-  if (m.kind === 'automation' && !m.automationId) throw new MacroError('Pick the automation this macro starts.');
-  if (m.kind === 'commands' && !(m.commands || []).length) throw new MacroError('Add at least one command.');
+  if (m.kind === 'automation' && !m.automationId) throw new MakkroError('Pick the automation this makkro starts.');
+  if (m.kind === 'commands' && !(m.commands || []).length) throw new MakkroError('Add at least one command.');
   if (m.trigger) {
-    // Two macros answering to the same word would be a coin toss.
+    // Two makkros answering to the same word would be a coin toss.
     const clash = m._siblings && m._siblings.find((o) => o.id !== m.id && slug(o.trigger) === slug(m.trigger));
-    if (clash) throw new MacroError(`“${clash.trigger}” already runs the “${clash.name}” macro.`);
+    if (clash) throw new MakkroError(`“${clash.trigger}” already runs the “${clash.name}” makkro.`);
   }
   return m;
 }
@@ -167,12 +180,12 @@ function normalize(patch, base) {
 // ── engine ──────────────────────────────────────────────────────────────────
 
 // ctx: { chat, automations, broadcast }
-function createMacros(ctx) {
+function createMakkros(ctx) {
   let list = load();
-  const running = new Set();      // macro ids with a run in flight
-  const pending = new Map();      // conv id → [{ macroId, cmd }] matched but not offered yet
+  const running = new Set();      // makkro ids with a run in flight
+  const pending = new Map();      // conv id → [{ makkroId, cmd }] matched but not offered yet
 
-  const changed = () => { save(list); try { ctx.broadcast({ t: 'macros.changed' }); } catch {} };
+  const changed = () => { save(list); try { ctx.broadcast({ t: 'makkros.changed' }); } catch {} };
   const find = (id) => list.find((m) => m.id === id) || null;
   const view = (m) => ({
     ...m,
@@ -210,26 +223,26 @@ function createMacros(ctx) {
     return list.length !== before;
   }
 
-  // Which macro does this message invoke? Either the trigger word on its own,
-  // or the "… then run the <trigger> macro" phrasing. `workspace` is the
-  // conversation's folder: a macro scoped to other workspaces stays quiet.
+  // Which makkro does this message invoke? Either the trigger word on its own,
+  // or the "… then run the <trigger> makkro" phrasing. `workspace` is the
+  // conversation's folder: a makkro scoped to other workspaces stays quiet.
   function match(text, workspace = null) {
     const body = String(text || '').trim();
     if (!body) return null;
     const enabled = list.filter((m) => m.enabled && m.trigger && inScope(m, workspace));
     const exact = enabled.find((m) => slug(m.trigger) === slug(body) || nameOnly(m.trigger) === nameOnly(body));
-    if (exact) return { macro: view(exact), input: '', via: 'exact' };
-    const hit = RUN_MACRO.exec(body);
+    if (exact) return { makkro: view(exact), input: '', via: 'exact' };
+    const hit = RUN_MAKKRO.exec(body);
     if (!hit) return null;
     const wanted = slug(hit[1]);
     if (!wanted) return null;
-    const macro = enabled.find((m) => slug(m.trigger) === wanted || slug(m.name) === wanted);
-    if (!macro) return null;
+    const makkro = enabled.find((m) => slug(m.trigger) === wanted || slug(m.name) === wanted);
+    if (!makkro) return null;
     const input = body.slice(0, hit.index).replace(/[\s,;:—–-]+$/, '').trim();
-    return { macro: view(macro), input, via: 'phrase' };
+    return { makkro: view(makkro), input, via: 'phrase' };
   }
 
-  // A command ran in a conversation: remember every macro whose askWhen
+  // A command ran in a conversation: remember every makkro whose askWhen
   // instruction it satisfies. The question waits until the run is over, so it
   // is never raced by the run's own cleanup.
   function noteCommand(convId, cmd) {
@@ -241,21 +254,21 @@ function createMacros(ctx) {
       if (!inScope(m, conv.workspace)) continue;
       if (!conditionMatches(conditionSets(m.askWhen), cmd)) continue;
       const queue = pending.get(conv.id) || [];
-      if (queue.some((q) => q.macroId === m.id)) continue;
-      queue.push({ macroId: m.id, cmd: String(cmd).slice(0, 300) });
+      if (queue.some((q) => q.makkroId === m.id)) continue;
+      queue.push({ makkroId: m.id, cmd: String(cmd).slice(0, 300) });
       pending.set(conv.id, queue);
     }
   }
 
-  // Post the Run macro / Cancel question(s) collected for this conversation.
+  // Post the Run makkro / Cancel question(s) collected for this conversation.
   // Called when a run ends; a busy conversation is retried on the next flush.
   function flush(conv) {
     if (!conv || conv.run) return;
     const queue = pending.get(conv.id);
     if (!queue || !queue.length) return;
     pending.delete(conv.id);
-    for (const { macroId, cmd } of queue) {
-      const m = find(macroId);
+    for (const { makkroId, cmd } of queue) {
+      const m = find(makkroId);
       if (!m || !m.enabled) continue;
       void offer(conv, m, cmd);
     }
@@ -266,23 +279,23 @@ function createMacros(ctx) {
     if (!chat || typeof chat._ask !== 'function') return;
     const yes = await chat._ask(conv, {
       kind: 'confirm',
-      title: 'Run this macro?',
-      question: `Run the “${m.name}” macro now?`,
+      title: 'Run this makkro?',
+      question: `Run the “${m.name}” makkro now?`,
       detail: `${m.askWhen}\n\nMatched: ${cmd}`,
       defaultYes: false,
-      yesLabel: 'Run macro',
+      yesLabel: 'Run makkro',
       noLabel: 'Cancel',
-      macroId: m.id,
+      makkroId: m.id,
     });
     if (!yes) return;
     await runInConversation(m, { conv, chat, ctrl: new AbortController(), input: '', via: 'condition' });
   }
 
-  // Execute a macro. Commands run in the given conversation (its transcript is
+  // Execute a makkro. Commands run in the given conversation (its transcript is
   // the run log); an automation starts its own conversation instead.
-  async function runInConversation(macro, { conv, chat, ctrl, input = '', via = 'exact' } = {}) {
-    const m = find(macro.id) || macro;
-    if (running.has(m.id)) throw new MacroError('this macro is already running');
+  async function runInConversation(makkro, { conv, chat, ctrl, input = '', via = 'exact' } = {}) {
+    const m = find(makkro.id) || makkro;
+    if (running.has(m.id)) throw new MakkroError('this makkro is already running');
     const started = Date.now();
     const rec = { id: store.newId('mr'), at: started, via, input: String(input || '').slice(0, 200), status: 'running', convId: conv ? conv.id : null };
     m.runs = [rec, ...(m.runs || [])].slice(0, MAX_RUNS);
@@ -298,23 +311,23 @@ function createMacros(ctx) {
       m.lastStatus = status;
       running.delete(m.id);
       changed();
-      try { ctx.broadcast({ t: 'macro.finished', id: m.id, name: m.name, status }); } catch {}
+      try { ctx.broadcast({ t: 'makkro.finished', id: m.id, name: m.name, status }); } catch {}
     };
 
     try {
       if (m.kind === 'automation') {
         const a = ctx.automations ? ctx.automations.list().find((x) => x.id === m.automationId) : null;
-        if (!a) throw new MacroError('the automation this macro starts no longer exists');
-        const r = await ctx.automations.run(a.id, { trigger: 'macro' });
+        if (!a) throw new MakkroError('the automation this makkro starts no longer exists');
+        const r = await ctx.automations.run(a.id, { trigger: 'makkro' });
         finish('ok', `started “${a.name}”`);
-        if (chat && conv) chat._notice(conv, `Automation “${a.name}” is running in its own conversation.`, 'ok', { macroId: m.id, convId: r && r.convId });
+        if (chat && conv) chat._notice(conv, `Automation “${a.name}” is running in its own conversation.`, 'ok', { makkroId: m.id, convId: r && r.convId });
         return { status: 'ok', convId: r && r.convId };
       }
-      if (!chat || typeof chat._shell !== 'function') throw new MacroError('commands can only run inside a conversation');
+      if (!chat || typeof chat._shell !== 'function') throw new MakkroError('commands can only run inside a conversation');
       const prompt = input ? ` (${input})` : '';
       for (const [i, cmd] of (m.commands || []).entries()) {
         if (ctrl && ctrl.signal.aborted) { finish('stopped', 'stopped'); return { status: 'stopped' }; }
-        if (chat._notice && i === 0) chat._notice(conv, `Running ${m.commands.length} command${m.commands.length === 1 ? '' : 's'}${prompt}.`, 'info', { macroId: m.id });
+        if (chat._notice && i === 0) chat._notice(conv, `Running ${m.commands.length} command${m.commands.length === 1 ? '' : 's'}${prompt}.`, 'info', { makkroId: m.id });
         await chat._shell(conv, cmd, ctrl);
       }
       finish('ok', `${m.commands.length} command${m.commands.length === 1 ? '' : 's'} finished`);
@@ -349,4 +362,4 @@ function createMacros(ctx) {
   };
 }
 
-module.exports = { createMacros, MacroError, conditionSets, conditionMatches, normalizeTrigger, slug };
+module.exports = { createMakkros, MakkroError, conditionSets, conditionMatches, normalizeTrigger, slug };

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronRight, FolderTree, MoreHorizontal, Pencil, Play, Plus, Terminal, Trash2, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import type { Automation, Macro } from '@/lib/types';
+import type { Automation, Makkro } from '@/lib/types';
 import { basename, cn, relTime } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { Badge } from '@/components/ui/badge';
@@ -17,10 +17,10 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Loading, Page } from './Page';
 
-interface Data { macros: Macro[] }
+interface Data { makkros: Makkro[] }
 interface Draft {
   id: string | null; trigger: string; name: string; description: string;
-  kind: Macro['kind']; automationId: string | null; commands: string; askWhen: string;
+  kind: Makkro['kind']; automationId: string | null; commands: string; askWhen: string;
   workspaces: string[];
 }
 
@@ -32,13 +32,13 @@ const when = (ts: number) => new Date(ts).toLocaleString(undefined, { day: 'nume
 const dur = (ms?: number) => (!ms ? '' : ms < 60000 ? `${Math.max(1, Math.round(ms / 1000))}s` : `${Math.round(ms / 60000)}m`);
 
 const blank = (): Draft => ({ id: null, trigger: '', name: '', description: '', kind: 'commands', automationId: null, commands: '', askWhen: '', workspaces: [] });
-const toDraft = (m: Macro): Draft => ({
+const toDraft = (m: Makkro): Draft => ({
   id: m.id, trigger: m.trigger, name: m.name, description: m.description, kind: m.kind,
   automationId: m.automationId, commands: (m.commands || []).join('\n'), askWhen: m.askWhen || '',
   workspaces: m.workspaces || [],
 });
 
-// The workspaces a macro can be limited to: the managed folders under the
+// The workspaces a makkro can be limited to: the managed folders under the
 // workspaces root, every project's folder, and the folder open right now.
 function useWorkspaceOptions(): MultiOption[] {
   const current = useApp((s) => s.workspace);
@@ -70,9 +70,9 @@ function Editor({ draft, setDraft, automations, workspaceOptions, onClose }: { d
         askWhen: d.askWhen,
         workspaces: d.workspaces,
       };
-      return d.id ? api.patch(`/api/macros/${d.id}`, body) : api.post('/api/macros', body);
+      return d.id ? api.patch(`/api/makkros/${d.id}`, body) : api.post('/api/makkros', body);
     },
-    onSuccess: (_r, d) => { toast.success(d.id ? 'Macro saved' : 'Macro created'); onClose(); void qc.invalidateQueries({ queryKey: ['macros'] }); },
+    onSuccess: (_r, d) => { toast.success(d.id ? 'Makkro saved' : 'Makkro created'); onClose(); void qc.invalidateQueries({ queryKey: ['makkros'] }); },
     onError: (e: Error) => toast.error(e.message),
   });
   const d = draft;
@@ -84,8 +84,8 @@ function Editor({ draft, setDraft, automations, workspaceOptions, onClose }: { d
       <DialogContent className="md:w-[min(760px,calc(100vw-32px))] md:top-[6vh] md:max-h-[88vh]">
         <form onSubmit={(e) => { e.preventDefault(); if (d && valid) save.mutate(d); }} className="flex min-h-0 flex-col">
           <DialogHeader>
-            <DialogTitle>{d?.id ? 'Edit macro' : 'New macro'}</DialogTitle>
-            <DialogDescription>A word you type, that runs something. Type it alone or end a sentence with “then run the {d?.trigger || 'word'} macro”.</DialogDescription>
+            <DialogTitle>{d?.id ? 'Edit makkro' : 'New makkro'}</DialogTitle>
+            <DialogDescription>A word you type, that runs something. Type it alone or end a sentence with “then run the {d?.trigger || 'word'} makkro”.</DialogDescription>
           </DialogHeader>
           {d ? (
             <DialogBody className="grid gap-4">
@@ -100,7 +100,7 @@ function Editor({ draft, setDraft, automations, workspaceOptions, onClose }: { d
 
               <div className="grid gap-2">
                 <span className="text-[12.5px] font-medium text-dim">What happens</span>
-                <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1" role="radiogroup" aria-label="What the macro runs">
+                <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1" role="radiogroup" aria-label="What the makkro runs">
                   <button type="button" role="radio" aria-checked={d.kind === 'commands'} onClick={() => set({ kind: 'commands' })}
                     className={cn('grid gap-0.5 rounded-xl border border-line bg-raised p-3 text-left', d.kind === 'commands' && 'border-accent/50 bg-accent/10 ring-1 ring-accent/30')}>
                     <span className="flex items-center gap-2 font-semibold [&_svg]:size-4"><Terminal />Commands</span>
@@ -119,7 +119,7 @@ function Editor({ draft, setDraft, automations, workspaceOptions, onClose }: { d
                   <Textarea id="ma-cmds" value={d.commands} onChange={(e) => set({ commands: e.target.value })} placeholder={'git fetch\ngit status\nnpm test'} className="min-h-24 font-mono text-[13px]" spellCheck={false} autoCapitalize="off" />
                 </Field>
               ) : (
-                <Field label="Automation" hint={automations.length ? 'The macro only pulls the trigger; the automation’s steps do the work.' : 'You have no automations yet. Create one on the Automations page first.'}>
+                <Field label="Automation" hint={automations.length ? 'The makkro only pulls the trigger; the automation’s steps do the work.' : 'You have no automations yet. Create one on the Automations page first.'}>
                   <Select value={d.automationId || ''} onValueChange={(v) => set({ automationId: v })}>
                     <SelectTrigger aria-label="Automation"><SelectValue placeholder="Pick an automation" /></SelectTrigger>
                     <SelectContent>{automations.map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}</SelectContent>
@@ -128,7 +128,7 @@ function Editor({ draft, setDraft, automations, workspaceOptions, onClose }: { d
               )}
 
               <Field label="When should it offer itself? (optional)" htmlFor="ma-when"
-                hint="Describe the moment, e.g. “after git push to main or dev”, or a /regex/ for anything the keywords cannot express. Matching commands bring up a Run macro / Cancel question when the run ends.">
+                hint="Describe the moment, e.g. “after git push to main or dev”, or a /regex/ for anything the keywords cannot express. Matching commands bring up a Run makkro / Cancel question when the run ends.">
                 <Input id="ma-when" value={d.askWhen} onChange={(e) => set({ askWhen: e.target.value })} placeholder="after git push to main or dev" />
               </Field>
 
@@ -136,7 +136,7 @@ function Editor({ draft, setDraft, automations, workspaceOptions, onClose }: { d
                 hint={d.workspaces.length
                   ? `The trigger word only counts inside ${d.workspaces.length === 1 ? 'this workspace' : `these ${d.workspaces.length} workspaces`}. Leave it empty to fire everywhere.`
                   : 'Empty means any workspace. Pick one or more to make the trigger word count only there.'}>
-                <MultiSelect id="ma-ws" ariaLabel="Workspaces this macro fires in" value={d.workspaces}
+                <MultiSelect id="ma-ws" ariaLabel="Workspaces this makkro fires in" value={d.workspaces}
                   onChange={(next) => set({ workspaces: next })} options={workspaceOptions}
                   placeholder="Any workspace" searchPlaceholder="Search workspaces…" emptyText="No workspaces found." />
               </Field>
@@ -148,7 +148,7 @@ function Editor({ draft, setDraft, automations, workspaceOptions, onClose }: { d
           ) : null}
           <DialogFooter>
             <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button variant="primary" type="submit" disabled={!valid || save.isPending}>{d?.id ? 'Save' : 'Create macro'}</Button>
+            <Button variant="primary" type="submit" disabled={!valid || save.isPending}>{d?.id ? 'Save' : 'Create makkro'}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -156,18 +156,18 @@ function Editor({ draft, setDraft, automations, workspaceOptions, onClose }: { d
   );
 }
 
-function Card({ m, onEdit }: { m: Macro; onEdit(): void }) {
+function Card({ m, onEdit }: { m: Makkro; onEdit(): void }) {
   const qc = useQueryClient();
   const openConv = useApp((s) => s.openConv);
   const [open, setOpen] = useState(false);
-  const refresh = () => qc.invalidateQueries({ queryKey: ['macros'] });
-  const patch = useMutation({ mutationFn: (body: Record<string, unknown>) => api.patch(`/api/macros/${m.id}`, body), onSuccess: refresh, onError: (e: Error) => toast.error(e.message) });
+  const refresh = () => qc.invalidateQueries({ queryKey: ['makkros'] });
+  const patch = useMutation({ mutationFn: (body: Record<string, unknown>) => api.patch(`/api/makkros/${m.id}`, body), onSuccess: refresh, onError: (e: Error) => toast.error(e.message) });
   const run = useMutation({
-    mutationFn: () => api.post<{ convId?: string }>(`/api/macros/${m.id}/run`),
+    mutationFn: () => api.post<{ convId?: string }>(`/api/makkros/${m.id}/run`),
     onSuccess: (r) => { toast(`${m.name} started`); void refresh(); if (r?.convId) void openConv(r.convId); },
     onError: (e: Error) => toast.error(e.message),
   });
-  const remove = useMutation({ mutationFn: () => api.del(`/api/macros/${m.id}`), onSuccess: () => { toast('Macro deleted'); void refresh(); } });
+  const remove = useMutation({ mutationFn: () => api.del(`/api/makkros/${m.id}`), onSuccess: () => { toast('Makkro deleted'); void refresh(); } });
   const last = m.runs?.[0];
 
   return (
@@ -205,7 +205,7 @@ function Card({ m, onEdit }: { m: Macro; onEdit(): void }) {
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={`More for ${m.name}`}><MoreHorizontal /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem danger onSelect={() => { if (confirm(`Delete the “${m.name}” macro? Past runs stay in your chats.`)) remove.mutate(); }}><Trash2 />Delete</DropdownMenuItem>
+            <DropdownMenuItem danger onSelect={() => { if (confirm(`Delete the “${m.name}” makkro? Past runs stay in your chats.`)) remove.mutate(); }}><Trash2 />Delete</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -236,24 +236,24 @@ function Card({ m, onEdit }: { m: Macro; onEdit(): void }) {
   );
 }
 
-export function MacrosView() {
-  const { data, isLoading } = useQuery({ queryKey: ['macros'], queryFn: () => api.get<Data>('/api/macros'), refetchInterval: 30000 });
+export function MakkrosView() {
+  const { data, isLoading } = useQuery({ queryKey: ['makkros'], queryFn: () => api.get<Data>('/api/makkros'), refetchInterval: 30000 });
   const automations = useQuery({ queryKey: ['automations'], queryFn: () => api.get<{ automations: Automation[] }>('/api/automations') });
   const [draft, setDraft] = useState<Draft | null>(null);
-  const list = data?.macros ?? [];
+  const list = data?.makkros ?? [];
   const autos = useMemo(() => automations.data?.automations ?? [], [automations.data]);
   const workspaceOptions = useWorkspaceOptions();
 
   return (
     <Page
-      lead="A word that runs something. Type it on its own in any chat, or end a sentence with “then run the deploy macro”. Macros can also offer themselves when a command matches their instruction."
-      actions={<Button variant="primary" onClick={() => setDraft(blank())}><Plus />New macro</Button>}
+      lead="A word that runs something. Type it on its own in any chat, or end a sentence with “then run the deploy makkro”. Makkros can also offer themselves when a command matches their instruction."
+      actions={<Button variant="primary" onClick={() => setDraft(blank())}><Plus />New makkro</Button>}
     >
       {isLoading ? <Loading /> : list.length === 0 ? (
-        <Empty icon={<Zap />} title="No macros yet">
+        <Empty icon={<Zap />} title="No makkros yet">
           Give a routine a word of its own, e.g. “deploy” for a short command list, or a word that starts an automation.
           <div className="mt-3 flex flex-wrap justify-center gap-2">
-            <Button size="sm" variant="primary" onClick={() => setDraft(blank())}><Plus />New macro</Button>
+            <Button size="sm" variant="primary" onClick={() => setDraft(blank())}><Plus />New makkro</Button>
           </div>
         </Empty>
       ) : (

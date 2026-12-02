@@ -441,8 +441,8 @@ function describeTool(name, args, mcpManager) {
   return `${name} ${JSON.stringify(args).slice(0, 80)}`;
 }
 
-// Optional observer for shell commands the agent runs (macros use it to
-// decide when to offer themselves). Set by src/webui/macros.js.
+// Optional observer for shell commands the agent runs (makkros use it to
+// decide when to offer themselves). Set by src/webui/makkros.js.
 let commandObserver = null;
 function setCommandObserver(fn) { commandObserver = typeof fn === 'function' ? fn : null; }
 
@@ -624,7 +624,7 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager, 
   if (name === 'run') {
     // run from the first root as cwd
     const out = await runCmd(roots[0], args.cmd, signal);
-    // Macros watch commands for their "when should this be offered" rule.
+    // Makkros watch commands for their "when should this be offered" rule.
     try { if (commandObserver) commandObserver({ cmd: String(args.cmd || ''), cwd: roots[0], scope }); } catch {}
     return out;
   }

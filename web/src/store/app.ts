@@ -3,9 +3,9 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { socket } from '@/lib/ws';
 import { queryClient } from '@/lib/query';
-import type { AttachmentRef, Bootstrap, ConvMeta, ConvSnapshot, DocPane, EffortLevel, Features, Item, Mode, NodeInfo, Project, Provider, ServerMsg, Settings, Status, TunnelStatus, ViewId } from '@/lib/types';
+import type { AskItem, AttachmentRef, Bootstrap, ConvMeta, ConvSnapshot, DocPane, EffortLevel, Features, Item, Mode, NodeInfo, Project, Provider, ServerMsg, Settings, Status, TunnelStatus, ViewId } from '@/lib/types';
 
-const VIEWS: ViewId[] = ['chat', 'automations', 'macros', 'github', 'skills', 'memory', 'plan', 'changes', 'recall', 'team', 'mcp', 'activity', 'artefacts', 'settings'];
+const VIEWS: ViewId[] = ['chat', 'automations', 'makkros', 'github', 'skills', 'memory', 'plan', 'changes', 'recall', 'team', 'mcp', 'activity', 'artefacts', 'settings'];
 
 function readHash(): { view: ViewId; conv: string | null; project: string | null } {
   const h = location.hash.replace(/^#\/?/, '');
@@ -161,7 +161,27 @@ function upsertMeta(list: ConvMeta[], conv: ConvMeta) {
 const convApi = (node: string, path: string) =>
   node === 'local' ? path : path.replace(/^\/api\//, `/api/node/${encodeURIComponent(node)}/`);
 
+// Pending-approval browser notifications, keyed by ask item id, so they can be
+// closed the moment the ask is answered (works for web and Electron desktop).
+const approvalNotes = new Map<string, Notification>();
+
 export const useApp = create<AppState>((set, get) => {
+  function notifyApproval(convId: string, item: AskItem) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if (approvalNotes.has(item.id)) return;
+    if (get().activeId === convId && !document.hidden) return; // already looking at it
+    const n = new Notification('shmakk needs your approval', {
+      body: item.question || 'Answer the question in the chat.',
+      tag: `ask-${item.id}`,
+    });
+    approvalNotes.set(item.id, n);
+  }
+
+  function dismissApproval(itemId: string) {
+    const n = approvalNotes.get(itemId);
+    if (n) { n.close(); approvalNotes.delete(itemId); }
+  }
+
   function onMessage(msg: ServerMsg) {
     switch (msg.t) {
       case 'item': {
@@ -170,6 +190,10 @@ export const useApp = create<AppState>((set, get) => {
         const i = list.findIndex((x) => x.id === msg.item.id);
         const next = i === -1 ? [...list, msg.item] : list.map((x, j) => (j === i ? msg.item : x));
         set((s) => ({ items: { ...s.items, [msg.convId]: next } }));
+        if (msg.item.type === 'ask') {
+          if (msg.item.status === 'pending') notifyApproval(msg.convId, msg.item);
+          else dismissApproval(msg.item.id);
+        }
         break;
       }
       case 'delta': {
@@ -239,12 +263,12 @@ export const useApp = create<AppState>((set, get) => {
       case 'status.changed': void get().refreshStatus(); break;
       case 'projects.changed': void get().refreshProjects(); void queryClient.invalidateQueries({ queryKey: ['project'] }); break;
       case 'automations.changed': void queryClient.invalidateQueries({ queryKey: ['automations'] }); break;
-      case 'macros.changed': void queryClient.invalidateQueries({ queryKey: ['macros'] }); break;
+      case 'makkros.changed': void queryClient.invalidateQueries({ queryKey: ['makkros'] }); break;
       case 'artefacts.changed': void queryClient.invalidateQueries({ queryKey: ['artefacts'] }); break;
-      case 'macro.finished': {
-        if (msg.status === 'ok') toast.success(`Macro ${msg.name} finished`);
-        else if (msg.status === 'stopped') toast.info(`Macro ${msg.name} was stopped`);
-        else toast.error(`Macro ${msg.name} failed`);
+      case 'makkro.finished': {
+        if (msg.status === 'ok') toast.success(`Makkro ${msg.name} finished`);
+        else if (msg.status === 'stopped') toast.info(`Makkro ${msg.name} was stopped`);
+        else toast.error(`Makkro ${msg.name} failed`);
         break;
       }
       case 'automation.finished': {
