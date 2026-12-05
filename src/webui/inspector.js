@@ -285,6 +285,61 @@ const INSPECTOR_JS = `(function () {
     pushSoon();
   }
 
+  // ── right button ────────────────────────────────────────────────────────
+  // The left button selects and drags, so the page's own controls are out of
+  // reach while editing. The right button replays the press a left click would
+  // send, at the same point, which selects what a left click selects and opens
+  // a details/summary, presses a button or runs a page handler. The browser
+  // menu never opens. src/components/canvas/rightClickAsLeftClick.ts does the
+  // same for same-origin canvases; the rules are kept identical.
+
+  var REPLAYING = false;
+
+  function chrome(el) {
+    if (!el || !el.getAttribute || el.nodeType !== 1) return true;
+    return !!(el.getAttribute('data-shmakk-inspector') || el.getAttribute('data-shmakk-guide') || el.getAttribute('data-shmakk-handle'));
+  }
+
+  function at(x, y) {
+    var stack = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
+    for (var st = 0; st < stack.length; st++) {
+      if (!chrome(stack[st])) return stack[st];
+    }
+    var single = document.elementFromPoint ? document.elementFromPoint(x, y) : null;
+    return chrome(single) ? null : single;
+  }
+
+  function replay(el, x, y) {
+    var win = document.defaultView || window;
+    var Mouse = win.MouseEvent;
+    if (!Mouse || !el || !el.dispatchEvent) return;
+    var Pointer = win.PointerEvent || null;
+    var base = { bubbles: true, cancelable: true, composed: true, view: win, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, detail: 1 };
+    var down = { buttons: 1 };
+    var up = { buttons: 0 };
+    var pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 };
+    REPLAYING = true;
+    try {
+      if (Pointer) el.dispatchEvent(new Pointer('pointerdown', Object.assign({}, base, down, pointer)));
+      el.dispatchEvent(new Mouse('mousedown', Object.assign({}, base, down)));
+      if (Pointer) el.dispatchEvent(new Pointer('pointerup', Object.assign({}, base, up, pointer)));
+      el.dispatchEvent(new Mouse('mouseup', Object.assign({}, base, up)));
+      el.dispatchEvent(new Mouse('click', Object.assign({}, base, up)));
+    } finally {
+      REPLAYING = false;
+    }
+  }
+
+  function onContextMenu(e) {
+    if (!ACTIVE || REPLAYING) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var el = at(e.clientX, e.clientY);
+    if (!el && e.target && e.target.nodeType === 1) el = e.target;
+    if (!el || chrome(el)) return;
+    replay(el, e.clientX, e.clientY);
+  }
+
   // ── moving things around ────────────────────────────────────────────────
   // Two modes, both of which end up as inline style or DOM order, so the saved
   // file is exactly what the canvas shows:
@@ -499,6 +554,7 @@ const INSPECTOR_JS = `(function () {
     mkGuide();
     document.addEventListener('mouseover', onOver, true);
     document.addEventListener('click', onClick, true);
+    document.addEventListener('contextmenu', onContextMenu, true);
     document.addEventListener('keydown', onKey, true);
     document.addEventListener('pointerdown', onDown, true);
     window.addEventListener('pointermove', onMove, true);
@@ -515,6 +571,7 @@ const INSPECTOR_JS = `(function () {
     hideGuide();
     document.removeEventListener('mouseover', onOver, true);
     document.removeEventListener('click', onClick, true);
+    document.removeEventListener('contextmenu', onContextMenu, true);
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('pointerdown', onDown, true);
     window.removeEventListener('pointermove', onMove, true);
