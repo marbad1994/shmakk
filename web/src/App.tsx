@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Eraser, FolderKanban, Menu, PanelLeft, PanelLeftClose, PanelLeftOpen, SquarePen, SquareTerminal } from 'lucide-react';
+import { Eraser, FolderKanban, Menu, PanelLeft, PanelLeftClose, PanelLeftOpen, PictureInPicture2, SquarePen, SquareTerminal } from 'lucide-react';
 import { PROJECT_COLORS, modeInfo } from '@/lib/modes';
 import { useDrawerSwipe, useIsMobile, useVisualViewport } from '@/hooks/useMobile';
 import { MobileNav } from '@/components/layout/MobileNav';
@@ -117,6 +117,8 @@ export function App() {
   const design = view === 'chat' && designMode;
   const chatHidden = useDesign((s) => s.chatHidden);
   const setChatHidden = useDesign((s) => s.setChatHidden);
+  const chatDetached = useDesign((s) => s.chatDetached);
+  const setChatDetached = useDesign((s) => s.setChatDetached);
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const title = view === 'chat' ? active?.title || modeInfo(mode).newLabel : view === 'project' ? viewedProject?.name || 'Project' : TITLES[view];
   useEffect(() => { document.title = `${title} — shmakk`; }, [title]);
@@ -158,12 +160,27 @@ export function App() {
         >
           {mobile ? (
             <Button variant="ghost" size="icon" aria-label="Open menu" onClick={() => toggleSidebar(true)}><Menu /></Button>
-          ) : !sidebarOpen ? (
-            design ? (
-              <Tip label={chatHidden ? 'Show the chat' : 'Hide the chat'}><Button variant="ghost" size="icon" aria-label={chatHidden ? 'Show the chat' : 'Hide the chat'} onClick={() => setChatHidden(!chatHidden)}>{chatHidden ? <PanelLeftOpen /> : <PanelLeftClose />}</Button></Tip>
-            ) : (
-              <Tip label={<>Show sidebar <kbd>{modKey} B</kbd></>}><Button variant="ghost" size="icon" aria-label="Show sidebar" onClick={() => toggleSidebar(true)}><PanelLeft /></Button></Tip>
-            )
+          ) : !sidebarOpen && !design ? (
+            <Tip label={<>Show sidebar <kbd>{modKey} B</kbd></>}><Button variant="ghost" size="icon" aria-label="Show sidebar" onClick={() => toggleSidebar(true)}><PanelLeft /></Button></Tip>
+          ) : null}
+          {/* One chat control for the whole design view: the toggle opens and
+              closes it, and floating sits right next to it instead of on a
+              second row of its own. */}
+          {design && !mobile ? (
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Tip label={chatHidden ? 'Show the chat' : 'Hide the chat'}>
+                <Button variant="ghost" size="icon" aria-label={chatHidden ? 'Show the chat' : 'Hide the chat'} aria-pressed={!chatHidden} onClick={() => setChatHidden(!chatHidden)}>
+                  {chatHidden ? <PanelLeftOpen /> : <PanelLeftClose />}
+                </Button>
+              </Tip>
+              {chatHidden ? null : (
+                <Tip label={chatDetached ? 'Dock the chat back' : 'Float the chat'}>
+                  <Button variant="ghost" size="icon" aria-label={chatDetached ? 'Dock the chat back' : 'Float the chat'} aria-pressed={chatDetached} onClick={() => setChatDetached(!chatDetached)}>
+                    <PictureInPicture2 />
+                  </Button>
+                </Tip>
+              )}
+            </div>
           ) : null}
           <h1 className="m-0 min-w-0 flex-1 truncate pl-1 text-[14.5px] font-semibold max-md:text-center max-md:text-[16px]">
             {view === 'chat' && !(dockOpen && mobile) ? <span className={cn('mr-2 inline-flex translate-y-[2px] [&_svg]:size-4', modeInfo(mode).tone)} aria-label={`${modeInfo(mode).label} mode`}>{modeInfo(mode).icon}</span> : null}

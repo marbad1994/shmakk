@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, Minus, Monitor, MousePointerClick, Palette, PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Save, Smartphone, Tablet } from 'lucide-react';
+import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Save, Smartphone, Tablet } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn, copyText } from '@/lib/utils';
@@ -68,8 +68,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const slot = useHeaderSlot();
   const layout = useDesign((s) => s.layout);
   const setLayout = useDesign((s) => s.setLayout);
-  const chatHidden = useDesign((s) => s.chatHidden);
-  const setChatHidden = useDesign((s) => s.setChatHidden);
 
   useEffect(() => { setFile(null); setVersion(null); setShowCode(false); setEditMode(false); setSelection(null); }, [convId]);
   const pages = useMemo(() => {
@@ -256,7 +254,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         </Button>
       </Tip>
       <Tip label="Open in a new tab"><Button variant="ghost" size="icon-sm" aria-label="Open in a new tab" onClick={() => src && window.open(src, '_blank', 'noopener')}><ExternalLink /></Button></Tip>
-      <Tip label={chatHidden ? 'Show the chat' : 'Hide the chat'}><Button variant="ghost" size="icon-sm" aria-label={chatHidden ? 'Show the chat' : 'Hide the chat'} onClick={() => setChatHidden(!chatHidden)} className="max-md:hidden">{chatHidden ? <PanelLeftOpen /> : <PanelLeftClose />}</Button></Tip>
     </div>
   );
 

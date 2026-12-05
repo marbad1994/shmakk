@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, PanelLeftClose, PanelLeftOpen, PictureInPicture2 } from 'lucide-react';
+import { ArrowDown } from 'lucide-react';
 import type { Item } from '@/lib/types';
 import { useApp } from '@/store/app';
 import { cn } from '@/lib/utils';
 import { useVoice } from '@/hooks/useVoice';
 import { Spinner } from '@/components/ui/misc';
-import { Button } from '@/components/ui/button';
 import { TranscriptItem } from './Items';
 import { Composer } from './Composer';
 import { Welcome } from './Welcome';
@@ -18,7 +17,6 @@ import { LogoMaker } from '@/components/design/LogoMaker';
 import { DesignSystem } from '@/components/design/DesignSystem';
 import { useIsMobile } from '@/hooks/useMobile';
 import { Segmented } from '@/components/ui/misc';
-import { Tip } from '@/components/ui/tooltip';
 import { SPLIT_DEFAULT, SPLIT_MAX, SPLIT_MIN, useDesign } from '@/store/design';
 
 const EMPTY: Item[] = [];
@@ -147,16 +145,6 @@ export function ChatView() {
   const chat = (
     <div className={cn('relative flex min-h-0 flex-col', design ? 'min-w-0 shrink-0 max-md:w-full max-md:flex-1' : 'flex-1', design && (chatHidden || (mobile && mobileTab !== 'chat')) && 'hidden')}
       style={design && !mobile ? { width: split } : undefined}>
-      {design && !mobile && !chatDetached ? (
-        <div className="flex shrink-0 items-center justify-end gap-0.5 border-b border-line px-1.5 py-1">
-          <Tip label="Float the chat">
-            <Button variant="ghost" size="icon-sm" aria-label="Float the chat" onClick={() => setChatDetached(true)}><PictureInPicture2 /></Button>
-          </Tip>
-          <Tip label="Hide the chat">
-            <Button variant="ghost" size="icon-sm" aria-label="Hide the chat" onClick={() => setChatHidden(true)}><PanelLeftClose /></Button>
-          </Tip>
-        </div>
-      ) : null}
       {chatBody}
     </div>
   );
@@ -168,18 +156,6 @@ export function ChatView() {
   const workspace = (
     <div className={cn('relative min-h-0 min-w-0 flex-1', mobile && mobileTab !== 'workspace' && 'hidden')}>
       {pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} /> : pane === 'history' ? <VersionHistory convId={activeId} running={running} /> : pane === 'compare' ? <CompareView convId={activeId} running={running} /> : <DesignPreview convId={activeId} running={running} />}
-      {chatHidden && !mobile ? (
-        <Tip label="Show the chat">
-          <button
-            type="button"
-            aria-label="Show the chat"
-            onClick={() => setChatHidden(false)}
-            className="absolute left-2 top-2 z-20 grid size-8 place-items-center rounded-lg border border-line bg-raised text-dim shadow-pop hover:text-fg [&_svg]:size-4"
-          >
-            <PanelLeftOpen />
-          </button>
-        </Tip>
-      ) : null}
     </div>
   );
 
