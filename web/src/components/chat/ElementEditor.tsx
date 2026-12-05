@@ -78,13 +78,15 @@ function isColor(prop: string, value: string): boolean {
 const LIST_ID = 'shmakk-css-props';
 
 /** Compact floating editor for the element selected in the live design frame. */
-export function ElementEditor({ convId, file, selection, running, postFrame, onClear }: {
+export function ElementEditor({ convId, file, selection, running, postFrame, onClear, ai: aiEnabled = true }: {
   convId: string;
   file: string | null;
   selection: Selection;
   running: boolean;
   postFrame: (msg: Record<string, unknown>) => void;
   onClear: () => void;
+  /** Compare panes turn the AI prompt off: it always edits the working copy. */
+  ai?: boolean;
 }) {
   const [text, setText] = useState('');
   const [rows, setRows] = useState<Row[]>([]);
@@ -276,18 +278,20 @@ export function ElementEditor({ convId, file, selection, running, postFrame, onC
         </div>
       </div>
 
-      <form onSubmit={submit} className="flex items-center gap-1.5 px-3 py-2">
-        <Sparkles className={cn('size-4 shrink-0', ai.isPending ? 'text-violet' : 'text-faint')} />
-        <Input
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          placeholder="Ask AI to change this element…"
-          className="h-8 min-w-0 flex-1 px-2.5 text-[13px]"
-        />
-        <Button type="submit" size="icon-sm" aria-label="Send to AI" disabled={!prompt.trim() || running || ai.isPending}>
-          {ai.isPending ? <Spinner className="size-3.5" /> : <Send />}
-        </Button>
-      </form>
+      {aiEnabled ? (
+        <form onSubmit={submit} className="flex items-center gap-1.5 px-3 py-2">
+          <Sparkles className={cn('size-4 shrink-0', ai.isPending ? 'text-violet' : 'text-faint')} />
+          <Input
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="Ask AI to change this element…"
+            className="h-8 min-w-0 flex-1 px-2.5 text-[13px]"
+          />
+          <Button type="submit" size="icon-sm" aria-label="Send to AI" disabled={!prompt.trim() || running || ai.isPending}>
+            {ai.isPending ? <Spinner className="size-3.5" /> : <Send />}
+          </Button>
+        </form>
+      ) : null}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { Frame, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
+import { Frame, GitCompareArrows, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useDesign, type DesignPane } from '@/store/design';
@@ -39,9 +39,9 @@ export function DesignRail() {
           <Frame />
         </button>
       </Tip>
-      <Tip label="Artefacts">
-        <button type="button" aria-label="Artefacts" aria-current={artefacts ? 'page' : undefined} onClick={() => setView('artefacts')} className={cn(item, artefacts && on)}>
-          <Package />
+      <Tip label="Compare">
+        <button type="button" aria-label="Compare" aria-pressed={view === 'chat' && pane === 'compare'} onClick={() => open('compare')} className={cn(item, view === 'chat' && pane === 'compare' && on)}>
+          <GitCompareArrows />
         </button>
       </Tip>
       <Tip label="Logo maker">
@@ -52,6 +52,11 @@ export function DesignRail() {
       <Tip label="Design system">
         <button type="button" aria-label="Design system" aria-pressed={view === 'chat' && pane === 'system'} onClick={() => open('system')} className={cn(item, view === 'chat' && pane === 'system' && on)}>
           <Palette />
+        </button>
+      </Tip>
+      <Tip label="Artefacts">
+        <button type="button" aria-label="Artefacts" aria-current={artefacts ? 'page' : undefined} onClick={() => setView('artefacts')} className={cn(item, artefacts && on)}>
+          <Package />
         </button>
       </Tip>
 

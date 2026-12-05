@@ -1294,6 +1294,43 @@ function createApi(app) {
     if (v) app.broadcast({ t: 'design.changed', convId: conv.id });
     return { ok: true, version: v && v.n };
   });
+
+  // ── compare view ────────────────────────────────────────────────────────
+  // Each pane is a scratch buffer under .compare/<pane>. Loading copies a
+  // source (working copy or version) into it; editing writes the buffer;
+  // saving commits the buffer as a brand-new version.
+
+  const compareConv = (id) => { const c = designConv(id); if (c.run) throw new HttpError(409, 'wait for the current run to finish'); return c; };
+
+  add('POST', '/api/design/:id/compare/:pane/load', ({ params, body }) => {
+    const conv = compareConv(params.id);
+    const files = design.loadCompare(design.ensureDir(conv.id), params.pane, body && body.version !== undefined ? body.version : null);
+    if (!files) throw new HttpError(404, 'source not found');
+    return { ok: true, pane: params.pane, files };
+  });
+  add('GET', '/api/design/:id/compare/:pane/files', ({ params }) => {
+    const conv = designConv(params.id);
+    return { pane: params.pane, files: design.compareFiles(design.ensureDir(conv.id), params.pane) };
+  });
+  add('PUT', '/api/design/:id/compare/:pane/file', ({ params, body }) => {
+    const conv = compareConv(params.id);
+    if (!design.writeCompare(design.ensureDir(conv.id), params.pane, String(body.path || ''), String(body.content ?? ''))) {
+      throw new HttpError(404, 'file not found');
+    }
+    return { ok: true };
+  });
+  add('POST', '/api/design/:id/compare/:pane/save', ({ params, body }) => {
+    const conv = compareConv(params.id);
+    const v = design.saveCompare(design.ensureDir(conv.id), params.pane, String((body && body.note) || ''));
+    if (!v) throw new HttpError(400, 'nothing to save');
+    app.broadcast({ t: 'design.changed', convId: conv.id });
+    return { ok: true, version: v.n };
+  });
+  add('DELETE', '/api/design/:id/compare/:pane', ({ params }) => {
+    const conv = compareConv(params.id);
+    design.clearCompare(design.ensureDir(conv.id), params.pane);
+    return { ok: true };
+  });
   add('POST', '/api/design/:id/ai', async ({ params, body }) => {
     const conv = designConv(params.id);
     if (conv.run) throw new HttpError(409, 'wait for the current run to finish');

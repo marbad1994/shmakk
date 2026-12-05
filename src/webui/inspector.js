@@ -20,7 +20,9 @@ const INSPECTOR_JS = `(function () {
   var _uid = 0;
   var LAYOUT = 'off';   // 'off' | 'snap' | 'free'
   var DRAG = null;
+  var RESIZE = null;
   var guide = null;
+  var handles = null;
   var GRID = 8;
 
   // Computed properties we surface (and let the user override inline) even when
@@ -37,6 +39,40 @@ const INSPECTOR_JS = `(function () {
     outline.setAttribute('data-shmakk-inspector', '1');
     outline.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;display:none;pointer-events:none;z-index:2147483646;border:1.5px solid #8b5cf6;background:rgba(139,92,246,0.08);box-sizing:border-box;transition:left 60ms ease,top 60ms ease,width 60ms ease,height 60ms ease;';
     if (document.body) document.body.appendChild(outline);
+    addHandles();
+  }
+
+  // Resize handles live on the outline's corners and edges. They carry
+  // data-shmakk-inspector so the hover/click/own() guards skip them, and their
+  // own pointerdown path (see onDown) starts a resize instead of a move.
+  var HANDLES = [
+    ['nw', 'left:0;top:0;', 'nwse-resize'],
+    ['n', 'left:50%;top:0;', 'ns-resize'],
+    ['ne', 'left:100%;top:0;', 'nesw-resize'],
+    ['e', 'left:100%;top:50%;', 'ew-resize'],
+    ['se', 'left:100%;top:100%;', 'nwse-resize'],
+    ['s', 'left:50%;top:100%;', 'ns-resize'],
+    ['sw', 'left:0;top:100%;', 'nesw-resize'],
+    ['w', 'left:0;top:50%;', 'ew-resize'],
+  ];
+
+  function addHandles() {
+    if (handles) return;
+    handles = {};
+    if (!outline) return;
+    for (var i = 0; i < HANDLES.length; i++) {
+      var d = HANDLES[i];
+      var h = document.createElement('div');
+      h.setAttribute('data-shmakk-inspector', '1');
+      h.setAttribute('data-shmakk-handle', d[0]);
+      h.style.cssText = 'position:absolute;' + d[1] + 'width:10px;height:10px;transform:translate(-50%,-50%);background:#fff;border:1.5px solid #8b5cf6;border-radius:3px;box-sizing:border-box;cursor:' + d[2] + ';z-index:1;pointer-events:auto;';
+      outline.appendChild(h);
+      handles[d[0]] = h;
+    }
+  }
+
+  function isHandle(el) {
+    return !!(el && el.getAttribute && el.getAttribute('data-shmakk-handle'));
   }
 
   function placeOutline(el) {
@@ -209,8 +245,10 @@ const INSPECTOR_JS = `(function () {
   function hideGuide() { if (guide) guide.style.display = 'none'; }
 
   function onDown(e) {
-    if (!ACTIVE || LAYOUT === 'off' || e.button !== 0) return;
+    if (!ACTIVE || e.button !== 0) return;
     var el = e.target;
+    if (isHandle(el)) { startResize(el, e); return; }
+    if (LAYOUT === 'off') return;
     if (own(el) || el === document.body || el === document.documentElement) return;
     DRAG = {
       el: el,
@@ -225,6 +263,90 @@ const INSPECTOR_JS = `(function () {
     };
     e.preventDefault();
     e.stopPropagation();
+  }
+
+  // ── resizing the selection ──────────────────────────────────────────────
+  // Dragging a handle rewrites inline width/height (and, for left/top handles,
+  // relative left/top) so the opposite edge stays put. The element keeps its
+  // place in the flow: only east/south handles touch size, west/north handles
+  // switch a static element to position:relative to anchor the far edge.
+
+  function boxMetrics(el) {
+    var cs = getComputedStyle(el);
+    var rect = el.getBoundingClientRect();
+    return {
+      rect: rect,
+      pos: cs.position,
+      left: num(el.style.left),
+      top: num(el.style.top),
+      borderBox: cs.boxSizing === 'border-box',
+      bw: num(cs.borderLeftWidth) + num(cs.borderRightWidth),
+      bh: num(cs.borderTopWidth) + num(cs.borderBottomWidth),
+      pw: num(cs.paddingLeft) + num(cs.paddingRight),
+      ph: num(cs.paddingTop) + num(cs.paddingBottom),
+    };
+  }
+
+  function startResize(handleEl, e) {
+    var el = SELECTED;
+    if (!el) return;
+    var dir = handleEl.getAttribute('data-shmakk-handle');
+    var m = boxMetrics(el);
+    // West/north handles move the near edge, which needs a positioned element
+    // so the far edge can stay anchored via left/top.
+    if ((dir.indexOf('w') !== -1 || dir.indexOf('n') !== -1) && m.pos === 'static') {
+      el.style.position = 'relative';
+      el.style.left = '0px';
+      el.style.top = '0px';
+      m.pos = 'relative';
+    }
+    if (outline) outline.style.transition = 'none';
+    RESIZE = { el: el, dir: dir, m: m, sx: e.clientX, sy: e.clientY, startW: m.rect.width, startH: m.rect.height };
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function setSize(el, m, w, h) {
+    // w/h are the wanted outer (border-box) sizes in px.
+    var cw = m.borderBox ? w : w - m.bw - m.pw;
+    var ch = m.borderBox ? h : h - m.bh - m.ph;
+    el.style.width = (cw < 0 ? 0 : Math.round(cw)) + 'px';
+    el.style.height = (ch < 0 ? 0 : Math.round(ch)) + 'px';
+  }
+
+  function onResizeMove(e) {
+    if (!RESIZE) return;
+    var r = RESIZE;
+    var dir = r.dir;
+    var dx = e.clientX - r.sx;
+    var dy = e.clientY - r.sy;
+    var min = 4;
+    var w = r.startW, h = r.startH, left = r.m.left, top = r.m.top;
+    if (dir.indexOf('e') !== -1) w = Math.max(min, r.startW + dx);
+    if (dir.indexOf('w') !== -1) {
+      dx = Math.min(dx, r.startW - min);
+      w = r.startW - dx;
+      left = r.m.left + dx;
+    }
+    if (dir.indexOf('s') !== -1) h = Math.max(min, r.startH + dy);
+    if (dir.indexOf('n') !== -1) {
+      dy = Math.min(dy, r.startH - min);
+      h = r.startH - dy;
+      top = r.m.top + dy;
+    }
+    setSize(r.el, r.m, w, h);
+    if (dir.indexOf('w') !== -1) r.el.style.left = Math.round(left) + 'px';
+    if (dir.indexOf('n') !== -1) r.el.style.top = Math.round(top) + 'px';
+    placeOutline(r.el);
+    e.preventDefault();
+  }
+
+  function onResizeUp() {
+    if (!RESIZE) return;
+    var r = RESIZE;
+    RESIZE = null;
+    if (outline) outline.style.transition = '';
+    post({ type: 'updated', ok: true, id: uid(r.el), html: serialize(), moved: 'resize' });
   }
 
   function snapTarget(x, y) {
@@ -259,7 +381,9 @@ const INSPECTOR_JS = `(function () {
   }
 
   function onMove(e) {
-    if (!ACTIVE || !DRAG) return;
+    if (!ACTIVE) return;
+    if (RESIZE) { onResizeMove(e); return; }
+    if (!DRAG) return;
     var dx = e.clientX - DRAG.sx;
     var dy = e.clientY - DRAG.sy;
     if (!DRAG.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
@@ -280,6 +404,7 @@ const INSPECTOR_JS = `(function () {
   }
 
   function onUp() {
+    if (RESIZE) { onResizeUp(); return; }
     if (!DRAG) return;
     var d = DRAG;
     DRAG = null;
@@ -324,6 +449,7 @@ const INSPECTOR_JS = `(function () {
     ACTIVE = false;
     LAYOUT = 'off';
     DRAG = null;
+    RESIZE = null;
     hideOutline();
     hideGuide();
     document.removeEventListener('mouseover', onOver, true);

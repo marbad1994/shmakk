@@ -7,7 +7,7 @@ import { create } from 'zustand';
 // divider, the design rail (the thin sidebar that replaces the normal one) and
 // the preview toolbar. Everything is remembered per browser.
 
-export type DesignPane = 'preview' | 'logo' | 'system';
+export type DesignPane = 'preview' | 'compare' | 'logo' | 'system';
 export type LayoutMode = 'off' | 'snap' | 'free';
 
 const SPLIT_KEY = 'shmakk.designSplit';
@@ -21,7 +21,7 @@ export const SPLIT_DEFAULT = 460;
 // The preview never gets narrower than this, however far the divider moves.
 const PREVIEW_MIN = 320;
 
-const PANES: DesignPane[] = ['preview', 'logo', 'system'];
+const PANES: DesignPane[] = ['preview', 'compare', 'logo', 'system'];
 const LAYOUTS: LayoutMode[] = ['off', 'snap', 'free'];
 
 function read<T>(key: string, allowed: T[], fallback: T): T {

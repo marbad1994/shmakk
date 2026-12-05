@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const store = require('./store');
 
 const VERSIONS = '.versions';
+const COMPARE = '.compare';
 const MAX_VERSIONS = 30;
 const PREVIEWABLE = new Set(['.html', '.htm', '.svg']);
 const TYPES = {
@@ -84,13 +85,20 @@ function listVersions(dir) {
 // Copy the current files into .versions/<n> if anything changed since the last
 // snapshot. Returns the new version, or null when nothing changed.
 function snapshot(dir, note = '') {
-  const files = walk(dir);
+  return snapshotFrom(dir, dir, note);
+}
+
+// Like snapshot, but from an arbitrary source directory (compare panes commit
+// their own buffer). Bypasses the fingerprint dedup so a save always creates a
+// fresh version rather than re-using an identical one.
+function snapshotFrom(dir, source, note = '', always = false) {
+  const files = walk(source);
   if (!files.length) return null;
   const versions = listVersions(dir);
-  const fp = fingerprint(dir);
+  const fp = fingerprint(source);
   const root = path.join(dir, VERSIONS);
   const last = versions[versions.length - 1];
-  if (last) {
+  if (!always && last) {
     try { if (JSON.parse(fs.readFileSync(path.join(root, String(last.n), '.meta.json'), 'utf8')).fingerprint === fp) return null; } catch {}
   }
   const n = (last ? last.n : 0) + 1;
@@ -98,7 +106,7 @@ function snapshot(dir, note = '') {
   for (const f of files) {
     const to = path.join(dest, f.path);
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.copyFileSync(path.join(dir, f.path), to);
+    fs.copyFileSync(path.join(source, f.path), to);
   }
   const meta = { at: Date.now(), note: String(note).slice(0, 140), files: files.map((f) => f.path), fingerprint: fp };
   fs.writeFileSync(path.join(dest, '.meta.json'), JSON.stringify(meta));
@@ -120,6 +128,80 @@ function restore(dir, n) {
     fs.copyFileSync(path.join(src, f.path), to);
   }
   return true;
+}
+
+// ── compare view ──────────────────────────────────────────────────────────
+// Two scratch buffers ('.compare/a' and '.compare/b') back the panes of the
+// side-by-side compare. Editing a pane writes to its buffer; saving a pane
+// commits the buffer as a brand-new version, never touching its source.
+
+function compareDir(dir, pane) {
+  const p = String(pane || '');
+  if (!/^[a-z0-9-]{1,24}$/i.test(p)) return null;
+  return path.join(dir, COMPARE, p);
+}
+
+function copyTree(from, to) {
+  for (const f of walk(from)) {
+    const target = path.join(to, f.path);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(from, f.path), target);
+  }
+}
+
+// Load a source (null = working copy, otherwise a version number) into a pane.
+function loadCompare(dir, pane, version) {
+  const dest = compareDir(dir, pane);
+  if (!dest) return null;
+  let src = dir;
+  if (version !== null && version !== undefined) src = path.join(dir, VERSIONS, String(Number(version)));
+  if (!fs.existsSync(src)) return null;
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(dest, { recursive: true });
+  copyTree(src, dest);
+  return listFiles(dest);
+}
+
+function compareFiles(dir, pane) {
+  const d = compareDir(dir, pane);
+  return d ? listFiles(d) : [];
+}
+
+function clearCompare(dir, pane) {
+  const d = compareDir(dir, pane);
+  if (d) fs.rmSync(d, { recursive: true, force: true });
+  return true;
+}
+
+// Resolve a compare-buffer file for writing (no other dot paths, no .versions).
+function resolveCompare(dir, pane, relPath) {
+  const base = compareDir(dir, pane);
+  if (!base) return null;
+  const rel = String(relPath || '').replace(/^\/+/, '') || 'index.html';
+  if (rel.split('/').some((seg) => seg === '..' || seg.startsWith('.'))) return null;
+  const abs = path.resolve(base, rel);
+  if (abs !== base && !abs.startsWith(base + path.sep)) return null;
+  try {
+    const real = fs.realpathSync(abs);
+    const realBase = fs.realpathSync(base);
+    if (!real.startsWith(realBase + path.sep) || !fs.statSync(real).isFile()) return null;
+    return real;
+  } catch { return null; }
+}
+
+function writeCompare(dir, pane, relPath, content) {
+  const real = resolveCompare(dir, pane, relPath);
+  if (!real) return false;
+  fs.writeFileSync(real, String(content ?? ''), 'utf8');
+  return true;
+}
+
+// Commit a pane's buffer as a fresh version. always=true so saving never
+// re-uses an identical snapshot: compare saves always branch.
+function saveCompare(dir, pane, note = '') {
+  const src = compareDir(dir, pane);
+  if (!src || !fs.existsSync(src)) return null;
+  return snapshotFrom(dir, src, note || `compared ${pane}`, true);
 }
 
 // Resolve a working-copy file path safely (no signature, no .versions: this
@@ -187,7 +269,7 @@ function resolveArtifact(secret, convId, sig, relPath) {
   const a = Buffer.from(String(sig || '')); const b = Buffer.from(want);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   const rel = String(relPath || '').replace(/^\/+/, '') || 'index.html';
-  if (rel.split('/').some((seg) => seg === '..' || (seg.startsWith('.') && seg !== VERSIONS))) return null;
+  if (rel.split('/').some((seg) => seg === '..' || (seg.startsWith('.') && seg !== VERSIONS && seg !== COMPARE))) return null;
   const abs = path.resolve(dir, rel);
   if (abs !== dir && !abs.startsWith(dir + path.sep)) return null;
   try {
@@ -220,4 +302,4 @@ Working style
 - When refining, change only what was asked and keep the rest stable.
 - Finish with a short note: what you made, the key decisions, and one or two things worth trying next.`;
 
-module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, restore, writeFile, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, VERSIONS };
+module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, writeFile, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, VERSIONS, COMPARE };
