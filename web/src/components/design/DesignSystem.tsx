@@ -1,13 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, FileDown, Plus, RefreshCcw, Save, Trash2, Wand2 } from 'lucide-react';
+import { ArrowDownToLine, ChevronDown, Copy, FileDown, Loader2, RefreshCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { cn, copyText } from '@/lib/utils';
+import { copyText } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { Input, Label } from '@/components/ui/input';
-import { ColorField } from '@/components/ui/color';
-import { CodeView } from '@/components/ui/code-view';
 import { Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -28,43 +25,61 @@ interface Tokens {
 }
 interface TokensResponse { tokens: Tokens; css: string }
 
-const num = (v: string, d: number) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
+// A short specimen per style, so the scale reads like type, not like a table.
+const SAMPLE: Record<string, string> = {
+  display: 'New in the studio',
+  h1: 'New in the studio',
+  h2: 'Stoneware, clay glaze',
+  h3: 'Stoneware, clay glaze',
+  body: 'Hand thrown stoneware and weathered linen, made in small runs on the coast.',
+  small: 'Made in small runs on the coast.',
+  caption: 'Hand thrown stoneware',
+};
+
+const family = (name: string) => name.replace(/^--/, '').split('-')[0] || name;
 
 /**
- * Design system: the tokens the agent's pages are supposed to use. One editor
- * drives both the light and dark value of each colour so the pair cannot
- * drift; saving regenerates tokens.css and offers to apply it to the design.
+ * Design system, shown as a token reference sheet: the colour palettes, the type
+ * scale and the spacing steps the agent's pages use. Import reads the values off
+ * the current design; Sync to code writes tokens.css and asks the agent to use
+ * it. Values are grouped by their role so a palette cannot drift.
  */
 export function DesignSystem({ convId }: { convId: string | null }) {
   const qc = useQueryClient();
   const [tokens, setTokens] = useState<Tokens | null>(null);
-  const [css, setCss] = useState('');
-  const [dirty, setDirty] = useState(false);
 
   const { data, isLoading, isFetching } = useQuery({
     queryKey: ['design-tokens', convId],
     queryFn: () => api.get<TokensResponse>(`/api/design/${convId}/tokens`),
     enabled: !!convId,
   });
-  useEffect(() => {
-    if (data) { setTokens(data.tokens); setCss(data.css); setDirty(false); }
-  }, [data]);
+  useEffect(() => { if (data) setTokens(data.tokens); }, [data]);
 
-  const infer = useMutation({
-    mutationFn: () => api.get<{ tokens: Tokens }>(`/api/design/${convId}/tokens?infer=1`),
-    onSuccess: (d) => { setTokens(d.tokens); setDirty(true); toast.success('Inferred a system from the design'); },
+  const importTokens = useMutation({
+    mutationFn: async () => {
+      const inferred = await api.get<{ tokens: Tokens }>(`/api/design/${convId}/tokens?infer=1`);
+      const saved = await api.put<TokensResponse>(`/api/design/${convId}/tokens`, { tokens: inferred.tokens });
+      return saved;
+    },
+    onSuccess: (saved) => {
+      setTokens(saved.tokens);
+      toast.success('Imported the system from the design');
+      void qc.invalidateQueries({ queryKey: ['design-tokens', convId] });
+      void qc.invalidateQueries({ queryKey: ['design', convId] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const save = useMutation({
-    mutationFn: () => api.put<TokensResponse>(`/api/design/${convId}/tokens`, { tokens }),
-    onSuccess: (d) => { setTokens(d.tokens); setCss(d.css); setDirty(false); toast.success('Design system saved'); void qc.invalidateQueries({ queryKey: ['design', convId] }); },
-    onError: (e: Error) => toast.error(e.message),
-  });
-
-  const apply = useMutation({
-    mutationFn: () => api.post(`/api/design/${convId}/tokens/apply`),
-    onSuccess: () => toast.success('Asked the agent to apply the system'),
+  const sync = useMutation({
+    mutationFn: async () => {
+      if (tokens) await api.put<TokensResponse>(`/api/design/${convId}/tokens`, { tokens });
+      await api.post(`/api/design/${convId}/tokens/apply`);
+    },
+    onSuccess: () => {
+      toast.success('Synced: tokens.css is written and the agent has the brief');
+      void qc.invalidateQueries({ queryKey: ['design-tokens', convId] });
+      void qc.invalidateQueries({ queryKey: ['design', convId] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -76,33 +91,49 @@ export function DesignSystem({ convId }: { convId: string | null }) {
 
   if (!convId) return <div className="grid h-full place-items-center bg-sunken p-8 text-center text-dim">Open a design chat first.</div>;
 
-  const set = (patch: Partial<Tokens>) => { setTokens((t) => (t ? { ...t, ...patch } : t)); setDirty(true); };
+  // Group by role; a system with many one-off roles would make a messy sheet,
+  // so fall back to a single palette in that case.
+  const groups = (colors: TokenColor[]) => {
+    const map = new Map<string, TokenColor[]>();
+    for (const c of colors) {
+      const key = (c.role || family(c.name)).trim().toLowerCase() || 'colour';
+      const arr = map.get(key);
+      if (arr) arr.push(c);
+      else map.set(key, [c]);
+    }
+    const entries = [...map.entries()];
+    return entries.length > 6 ? ([['colour', colors]] as [string, TokenColor[]][]) : entries;
+  };
 
-  const setColor = (i: number, patch: Partial<TokenColor>) => set({ colors: tokens!.colors.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
-  const setType = (i: number, patch: Partial<TokenType>) => set({ type: tokens!.type.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
-  const setRadius = (i: number, patch: Partial<TokenRadius>) => set({ radius: tokens!.radius.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
-  const setShadow = (i: number, patch: Partial<TokenShadow>) => set({ shadows: tokens!.shadows.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
-
-  const row = 'grid grid-cols-2 items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-raised px-2.5 py-2';
-  const caption = 'text-[11px] uppercase tracking-wide text-faint';
+  const copyHex = async (hex: string) => { await copyText(hex); toast.success(`${hex} copied`); };
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sunken">
       <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-panel px-2.5 py-1.5">
-        <div className="min-w-0 flex-1 truncate text-[13px] font-semibold">Design system</div>
+        <div className="min-w-0 flex-1 truncate text-[13px] font-semibold">Tokens</div>
+        {tokens ? (
+          <span className="hidden truncate text-[12px] text-faint sm:block">
+            {tokens.colors.length} colors · {tokens.type.length} type styles · {tokens.space.length} steps
+          </span>
+        ) : null}
         {isFetching ? <Spinner className="size-3.5" /> : null}
-        <Tip label="Infer a system from the current design"><Button variant="ghost" size="sm" onClick={() => infer.mutate()} disabled={infer.isPending}><RefreshCcw />Infer</Button></Tip>
-        <Tip label="Ask the agent to rewrite the design against these tokens"><Button variant="ghost" size="sm" onClick={() => apply.mutate()} disabled={apply.isPending}><Wand2 />Apply</Button></Tip>
+        <Tip label="Read the colours and type off the current design">
+          <Button variant="ghost" size="sm" onClick={() => importTokens.mutate()} disabled={importTokens.isPending}>
+            {importTokens.isPending ? <Loader2 className="animate-spin" /> : <ArrowDownToLine />}Import
+          </Button>
+        </Tip>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button variant="ghost" size="sm" disabled={exportZip.isPending}><FileDown />Export</Button></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="Export tokens" disabled={exportZip.isPending}><FileDown /></Button>
+          </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuLabel>Bundle for</DropdownMenuLabel>
             <DropdownMenuItem onSelect={() => exportZip.mutate('figma')}>Figma (Tokens Studio)</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => exportZip.mutate('canva')}>Canva (brand kit)</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button variant="primary" size="sm" onClick={() => save.mutate()} disabled={!dirty || !tokens || save.isPending}>
-          {save.isPending ? <Spinner /> : dirty ? <Save /> : <Check />}{dirty ? 'Save' : 'Saved'}
+        <Button variant="primary" size="sm" onClick={() => sync.mutate()} disabled={!tokens || sync.isPending}>
+          {sync.isPending ? <Loader2 className="animate-spin" /> : <RefreshCcw />}Sync to code
         </Button>
       </div>
 
@@ -110,119 +141,113 @@ export function DesignSystem({ convId }: { convId: string | null }) {
         <div className="grid flex-1 place-items-center text-dim"><Spinner className="size-5" /></div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto grid max-w-[1180px] gap-6 px-4 py-5 lg:grid-cols-[minmax(0,1fr)_380px]">
-            <section className="grid content-start gap-6" aria-label="Tokens">
-              <div className="grid gap-1.5">
-                <Label htmlFor="ds-name">System name</Label>
-                <Input id="ds-name" value={tokens.name} onChange={(e) => set({ name: e.target.value })} className="max-w-64" />
-              </div>
+          <div className="mx-auto grid max-w-[1120px] gap-8 px-5 py-6">
+            <section className="grid gap-5" aria-label="Colour palette">
+              {groups(tokens.colors).map(([groupName, colors]) => (
+                <div key={groupName} className="grid gap-2">
+                  <h2 className="m-0 text-[11px] uppercase tracking-[0.16em] text-faint">{groupName}</h2>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
+                    {colors.map((c) => (
+                      <button
+                        key={c.name}
+                        type="button"
+                        onClick={() => void copyHex(c.light)}
+                        title={`${c.name} · light ${c.light} · dark ${c.dark}`}
+                        className="group overflow-hidden rounded-xl border border-line bg-raised text-left transition-colors hover:border-line-strong"
+                      >
+                        <span className="block h-16 w-full" style={{ background: c.light }} />
+                        <span className="flex items-center justify-between gap-1.5 px-2.5 py-1.5">
+                          <span className="min-w-0 truncate text-[12px] text-fg">{c.name}</span>
+                          <span className="shrink-0 text-[11px] tabular-nums text-faint">{c.light.toUpperCase()}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </section>
 
-              <div className="grid gap-2">
-                <div className="flex items-center justify-between">
-                  <h3 className={cn('m-0', caption)}>Colours</h3>
-                  <Button size="sm" variant="ghost" onClick={() => set({ colors: [...tokens.colors, { name: 'color', role: '', light: '#7c5cff', dark: '#9d84ff' }] })}><Plus />Add</Button>
-                </div>
-                <div className="grid gap-1.5">
-                  {tokens.colors.map((c, i) => (
-                    <div key={`${c.name}-${i}`} className={row}>
-                      <div className="flex items-center gap-1.5">
-                        <ColorField value={c.light} onChange={(v) => setColor(i, { light: v })} />
-                        <Input aria-label={`${c.name} light`} value={c.light} onChange={(e) => setColor(i, { light: e.target.value })} className="h-7 font-mono text-[12px]" />
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <ColorField value={c.dark} onChange={(v) => setColor(i, { dark: v })} />
-                        <Input aria-label={`${c.name} dark`} value={c.dark} onChange={(e) => setColor(i, { dark: e.target.value })} className="h-7 font-mono text-[12px]" />
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] text-faint">name</span>
-                        <Input aria-label={`${c.name} name`} value={c.name} onChange={(e) => setColor(i, { name: e.target.value })} className="h-7 text-[12px]" />
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] text-faint">role</span>
-                        <Input aria-label={`${c.name} role`} value={c.role} onChange={(e) => setColor(i, { role: e.target.value })} className="h-7 text-[12px]" />
-                        <Tip label="Remove colour"><Button size="icon-sm" variant="ghost" aria-label="Remove colour" onClick={() => set({ colors: tokens.colors.filter((_, j) => j !== i) })}><Trash2 /></Button></Tip>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+            <section className="grid gap-1" aria-label="Type scale">
+              <div className="mb-2 flex flex-wrap items-baseline gap-x-2">
+                <h2 className="m-0 text-[11px] uppercase tracking-[0.16em] text-faint">Type scale</h2>
+                <span className="text-[12px] text-faint">
+                  {tokens.fonts.display} for display, {tokens.fonts.sans} elsewhere
+                </span>
               </div>
-
-              <div className="grid gap-2">
-                <h3 className={cn('m-0', caption)}>Type</h3>
-                <div className="grid gap-1.5">
-                  {tokens.type.map((t, i) => (
-                    <div key={t.name} className={cn(row, 'sm:grid-cols-[120px_1fr]')}>
-                      <Input aria-label={`${t.name} name`} value={t.name} onChange={(e) => setType(i, { name: e.target.value })} className="h-7 text-[12px]" />
-                      <div className="flex items-center gap-1.5">
-                        <Input aria-label={`${t.name} size`} type="number" value={t.size} onChange={(e) => setType(i, { size: num(e.target.value, t.size) })} className="h-7 w-16 font-mono text-[12px]" />
-                        <span className="text-[11px] text-faint">/</span>
-                        <Input aria-label={`${t.name} line height`} type="number" step="0.05" value={t.lineHeight} onChange={(e) => setType(i, { lineHeight: num(e.target.value, t.lineHeight) })} className="h-7 w-16 font-mono text-[12px]" />
-                        <Input aria-label={`${t.name} weight`} type="number" value={t.weight} onChange={(e) => setType(i, { weight: num(e.target.value, t.weight) })} className="h-7 w-20 font-mono text-[12px]" />
-                        <Input aria-label={`${t.name} tracking`} value={t.tracking} onChange={(e) => setType(i, { tracking: e.target.value })} className="h-7 w-20 font-mono text-[12px]" />
-                        <span className="ml-auto min-w-0 truncate text-[13px] text-dim" style={{ fontSize: Math.min(t.size, 28), lineHeight: t.lineHeight, fontWeight: t.weight, letterSpacing: t.tracking }}>Aa</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid gap-2">
-                <div className="flex items-center justify-between">
-                  <h3 className={cn('m-0', caption)}>Spacing</h3>
-                  <Button size="sm" variant="ghost" onClick={() => set({ space: [...tokens.space, 16].sort((a, b) => a - b) })}><Plus />Add</Button>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {tokens.space.map((v, i) => (
-                    <span key={i} className="flex items-center gap-1 rounded-lg border border-line bg-raised px-1.5 py-1">
-                      <Input aria-label={`Space ${v}`} type="number" value={v} onChange={(e) => set({ space: tokens.space.map((s, j) => (j === i ? num(e.target.value, s) : s)) })} className="h-6 w-14 font-mono text-[12px]" />
-                      <button type="button" aria-label="Remove spacing" onClick={() => set({ space: tokens.space.filter((_, j) => j !== i) })} className="text-faint hover:text-danger"><Trash2 className="size-3.5" /></button>
+              {tokens.type.map((t) => {
+                const sample = SAMPLE[t.name] ?? `${tokens.name} specimen`;
+                const fontFamily = /display|head/.test(t.name) ? tokens.fonts.display : tokens.fonts.sans;
+                return (
+                  <div key={t.name} className="grid grid-cols-[76px_minmax(0,1fr)_auto] items-baseline gap-3 border-b border-line py-3 last:border-0">
+                    <span className="text-[11px] uppercase tracking-[0.12em] text-faint">{t.name}</span>
+                    <span
+                      className="min-w-0 truncate text-fg"
+                      style={{ fontFamily, fontSize: t.size, lineHeight: t.lineHeight, fontWeight: t.weight, letterSpacing: t.tracking }}
+                    >
+                      {sample}
                     </span>
-                  ))}
-                </div>
-              </div>
+                    <span className="shrink-0 text-[11px] tabular-nums text-faint">
+                      {t.size} / {t.lineHeight} / {t.tracking}
+                    </span>
+                  </div>
+                );
+              })}
+            </section>
 
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="grid gap-1.5">
-                  <h3 className={cn('m-0', caption)}>Radius</h3>
-                  {tokens.radius.map((r, i) => (
-                    <div key={r.name} className="flex items-center gap-1.5">
-                      <Input aria-label={`${r.name} name`} value={r.name} onChange={(e) => setRadius(i, { name: e.target.value })} className="h-7 w-20 text-[12px]" />
-                      <Input aria-label={`${r.name} value`} type="number" value={r.value} onChange={(e) => setRadius(i, { value: num(e.target.value, r.value) })} className="h-7 w-16 font-mono text-[12px]" />
-                      <span className="grid h-7 w-7 place-items-center rounded-md border border-line" style={{ borderRadius: r.value }} />
-                    </div>
-                  ))}
-                </div>
-                <div className="grid gap-1.5">
-                  <h3 className={cn('m-0', caption)}>Fonts</h3>
-                  {(['display', 'sans', 'mono'] as const).map((k) => (
-                    <div key={k} className="flex items-center gap-1.5">
-                      <span className="w-14 text-[11px] text-faint">{k}</span>
-                      <Input aria-label={`${k} font`} value={tokens.fonts[k]} onChange={(e) => set({ fonts: { ...tokens.fonts, [k]: e.target.value } })} className="h-7 text-[12px]" />
+            <section className="grid gap-3" aria-label="Spacing and radii">
+              <div className="grid gap-2">
+                <h2 className="m-0 text-[11px] uppercase tracking-[0.16em] text-faint">Spacing</h2>
+                <div className="flex flex-wrap items-end gap-2">
+                  {tokens.space.map((s) => (
+                    <div key={s} className="grid justify-items-center gap-1">
+                      <span className="rounded bg-accent/20" style={{ width: Math.max(4, s), height: 22 }} />
+                      <span className="text-[10px] tabular-nums text-faint">{s}</span>
                     </div>
                   ))}
                 </div>
               </div>
+              <div className="grid gap-2">
+                <h2 className="m-0 text-[11px] uppercase tracking-[0.16em] text-faint">Radius</h2>
+                <div className="flex flex-wrap gap-2">
+                  {tokens.radius.map((r) => (
+                    <Tip key={r.name} label={`${r.name} · ${r.value}px`}>
+                      <div className="grid h-11 w-16 place-items-center border border-line bg-raised text-[11px] text-dim" style={{ borderRadius: Math.min(r.value, 22) }}>
+                        {r.name}
+                      </div>
+                    </Tip>
+                  ))}
+                </div>
+              </div>
+            </section>
 
-              <div className="grid gap-1.5">
-                <h3 className={cn('m-0', caption)}>Shadows</h3>
-                {tokens.shadows.map((s, i) => (
-                  <div key={s.name} className="flex items-center gap-1.5">
-                    <Input aria-label={`${s.name} name`} value={s.name} onChange={(e) => setShadow(i, { name: e.target.value })} className="h-7 w-20 text-[12px]" />
-                    <Input aria-label={`${s.name} value`} value={s.value} onChange={(e) => setShadow(i, { value: e.target.value })} className="h-7 flex-1 font-mono text-[12px]" />
+            <section className="grid gap-2" aria-label="Shadows" hidden={tokens.shadows.length === 0}>
+              <h2 className="m-0 text-[11px] uppercase tracking-[0.16em] text-faint">Elevation</h2>
+              <div className="flex flex-wrap gap-3">
+                {tokens.shadows.map((s) => (
+                  <div key={s.name} className="grid h-16 w-28 place-items-center rounded-xl border border-line bg-panel text-[11px] text-dim" style={{ boxShadow: s.value }}>
+                    {s.name}
                   </div>
                 ))}
               </div>
             </section>
 
-            <aside className="grid content-start gap-2 lg:sticky lg:top-0 lg:max-h-[calc(100vh-var(--sat)-3rem)] lg:self-start">
-              <div className="flex items-center justify-between">
-                <h3 className={cn('m-0', caption)}>tokens.css</h3>
-                <Tip label="Copy the CSS"><Button size="icon-sm" variant="ghost" aria-label="Copy the CSS" onClick={async () => { await copyText(css); toast.success('Copied'); }}><Copy /></Button></Tip>
-              </div>
-              <div className="max-h-96 overflow-hidden rounded-xl border border-line bg-raised">
-                <CodeView code={css} lang="css" className="max-h-96 overflow-auto p-3 text-[12px]" />
-              </div>
-            </aside>
+            <details className="group rounded-2xl border border-line bg-panel">
+              <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-[12px] text-dim">
+                <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+                tokens.css
+                <span className="ml-auto text-faint">{tokens.name}</span>
+              </summary>
+              <pre className="max-h-72 overflow-auto border-t border-line px-3 py-2.5 text-[11.5px] leading-relaxed text-faint">
+                {data?.css || ':root { }'}
+              </pre>
+            </details>
+
+            <p className="m-0 text-[11px] text-faint">
+              Click a swatch to copy its hex.{' '}
+              <button type="button" className="inline-flex items-center gap-1 text-dim hover:text-fg" onClick={() => { if (data?.css) { void copyText(data.css); toast.success('tokens.css copied'); } }}>
+                <Copy className="size-3" />Copy the CSS
+              </button>
+            </p>
           </div>
         </div>
       )}
