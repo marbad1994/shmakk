@@ -249,9 +249,29 @@ const INSPECTOR_JS = `(function () {
     select(el);
   }
 
+  // Fields inside the page keep their own undo. The canvas chords are only
+  // taken when the key started on the page itself.
+  function typing(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return !!el.isContentEditable;
+  }
+
   function onKey(e) {
     if (!ACTIVE) return;
     if (e.key === 'Escape') { select(null); return; }
+    // Undo and redo belong to the app's history stack, which cannot reach into
+    // this frame, so the chord is forwarded instead of handled here. The parent
+    // writes the snapshot back to the file and reloads us.
+    var mod = e.metaKey || e.ctrlKey;
+    var key = e.key ? e.key.toLowerCase() : '';
+    var named = key === 'z' || key === 'y' ? key : e.code === 'KeyZ' ? 'z' : e.code === 'KeyY' ? 'y' : '';
+    if (mod && !e.altKey && (named === 'z' || named === 'y') && !typing(e.target)) {
+      e.preventDefault();
+      post({ type: named === 'y' || e.shiftKey ? 'redo' : 'undo' });
+      return;
+    }
     if (LAYOUT !== 'free' || !SELECTED) return;
     var map = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     var step = map[e.key];
