@@ -1425,15 +1425,37 @@ function createApi(app) {
     return { designs, sessions: pageCapture.sessions() };
   });
 
-  add('PATCH', '/api/design/:id/capture', ({ params, body }) => {
+  // Rename a page in place. The new name keeps the file's extension; a
+  // captured page's thumbnail and record move with it. Snapshot first so the
+  // old name is still in the version history.
+  add('PATCH', '/api/design/:id/page', ({ params, body }) => {
     const conv = designConv(params.id);
+    if (conv.run) throw new HttpError(409, 'wait for the current run to finish');
+    const dir = design.ensureDir(conv.id);
     const file = String((body && body.file) || '');
-    const title = String((body && body.title) || '');
-    if (!file) throw new HttpError(400, 'file is required');
-    const page = pageCapture.rename(design.ensureDir(conv.id), file, title);
-    if (!page) throw new HttpError(404, 'that capture is not in this design');
+    const name = String((body && body.name) || '');
+    if (!file || !name) throw new HttpError(400, 'file and name are required');
+    design.snapshot(dir, `renamed ${file}`, 'you');
+    const captured = pageCapture.list(dir).pages.some((p) => p.file === file);
+    const next = captured ? pageCapture.rename(dir, file, name) : design.rename(dir, file, name);
+    if (!next) throw new HttpError(400, 'that page cannot be renamed to that name');
     app.broadcast({ t: 'design.changed', convId: conv.id });
-    return page;
+    return { ok: true, file: next };
+  });
+
+  // Delete a page. A captured page also drops its thumbnail and record.
+  add('DELETE', '/api/design/:id/page', ({ params, query }) => {
+    const conv = designConv(params.id);
+    if (conv.run) throw new HttpError(409, 'wait for the current run to finish');
+    const dir = design.ensureDir(conv.id);
+    const file = String((query && query.file) || '');
+    if (!file) throw new HttpError(400, 'file is required');
+    design.snapshot(dir, `deleted ${file}`, 'you');
+    const captured = pageCapture.list(dir).pages.some((p) => p.file === file);
+    const ok = captured ? pageCapture.remove(dir, file) : design.remove(dir, file);
+    if (!ok) throw new HttpError(404, 'page not found');
+    app.broadcast({ t: 'design.changed', convId: conv.id });
+    return { ok: true };
   });
 
   add('GET', '/api/design-sessions', () => ({ sessions: pageCapture.sessions() }));

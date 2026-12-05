@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ExternalLink, FileText, Globe, Loader2, LogIn, RefreshCw, X } from 'lucide-react';
+import { Check, ExternalLink, Globe, Loader2, LogIn, RefreshCw, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { relTime } from '@/lib/utils';
@@ -15,6 +15,11 @@ interface CaptureSession { host: string; cookies: number; savedAt: number }
 
 function hostOf(url: string): string {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+
+// The name a file is shown and edited under: its path minus the extension.
+function baseName(file: string): string {
+  return file.replace(/\.[a-z0-9]+$/i, '');
 }
 
 /**
@@ -74,9 +79,15 @@ export function CapturesView({ convId }: { convId: string | null }) {
   });
 
   const rename = useMutation({
-    mutationFn: ({ file, title: next }: { file: string; title: string }) =>
-      api.patch(`/api/design/${convId}/capture`, { file, title: next }),
+    mutationFn: ({ file, name: next }: { file: string; name: string }) =>
+      api.patch<{ ok: boolean; file: string }>(`/api/design/${convId}/page`, { file, name: next }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['design-pages', convId] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const delPage = useMutation({
+    mutationFn: (file: string) => api.del<{ ok: boolean }>(`/api/design/${convId}/page?file=${encodeURIComponent(file)}`),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['design-pages', convId] }); toast.success('Deleted'); },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -94,14 +105,15 @@ export function CapturesView({ convId }: { convId: string | null }) {
 
   const begin = (page: PageSummary) => {
     setEditing({ file: page.file });
-    setDraft(page.title || page.file);
+    setDraft(baseName(page.file));
   };
   const commit = () => {
     if (!editing) return;
     const next = draft.trim();
     const file = editing.file;
     setEditing(null);
-    rename.mutate({ file, title: next });
+    if (!next || next === baseName(file)) return;
+    rename.mutate({ file, name: next });
   };
   const cancel = () => setEditing(null);
 
@@ -200,21 +212,26 @@ export function CapturesView({ convId }: { convId: string | null }) {
               <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(180px,1fr))]">
                 {pages.map((p) => (
                   <figure key={p.file} className="m-0 overflow-hidden rounded-xl border border-line bg-panel">
-                    <a
-                      href={`${base}${p.file}`}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                      className="block aspect-[16/10] overflow-hidden bg-sunken"
-                      aria-label={`Open ${p.title || p.file}`}
-                    >
-                      {p.captured && p.shot ? (
+                    {p.captured && p.shot ? (
+                      <a
+                        href={`${base}${p.file}`}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="block aspect-[16/10] overflow-hidden bg-sunken"
+                        aria-label={`Open ${p.file}`}
+                      >
                         <img src={`${base}${p.shot}`} alt="" loading="lazy" className="h-full w-full object-cover object-top transition-transform duration-300 hover:scale-[1.02]" />
-                      ) : (
-                        <span className="grid h-full place-items-center text-faint">
-                          {p.captured ? <Globe className="size-6" /> : <FileText className="size-6" />}
-                        </span>
-                      )}
-                    </a>
+                      </a>
+                    ) : (
+                      <div className="aspect-[16/10] overflow-hidden bg-sunken">
+                        <iframe
+                          src={`${base}${p.file}`}
+                          title={`Preview of ${p.file}`}
+                          loading="lazy"
+                          className="pointer-events-none h-full w-full border-0"
+                        />
+                      </div>
+                    )}
                     <figcaption className="grid gap-0.5 px-2.5 py-2">
                       {editing && editing.file === p.file ? (
                         <Input
@@ -229,38 +246,52 @@ export function CapturesView({ convId }: { convId: string | null }) {
                             if (e.key === 'Escape') { e.preventDefault(); cancel(); }
                           }}
                         />
-                      ) : p.captured ? (
+                      ) : (
                         <button
                           type="button"
-                          title="Click to rename"
+                          title="Rename"
                           onClick={() => begin(p)}
                           className="w-full truncate text-left text-[13px] font-medium text-fg hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                         >
-                          {p.title || p.file}
+                          {p.file}
                         </button>
-                      ) : (
-                        <span className="w-full truncate text-left text-[13px] font-medium text-fg">{p.title || p.file}</span>
                       )}
                       <div className="flex items-center gap-1.5 text-[11.5px] text-faint">
                         {p.captured ? (
                           <>
-                            <span className="truncate">{hostOf(p.url)}</span>
+                            <span className="min-w-0 truncate">{p.title || hostOf(p.url)}</span>
                             {p.at ? <span className="shrink-0">· {relTime(p.at)}</span> : null}
                             {p.url ? (
                               <a
                                 href={p.url}
                                 target="_blank"
                                 rel="noreferrer noopener"
-                                aria-label={`Open ${p.url} in a new tab`}
-                                className="ml-auto shrink-0 hover:text-fg"
+                                aria-label={`Open the live site for ${p.file}`}
+                                className="ml-auto shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg"
                               >
-                                <ExternalLink className="size-3" />
+                                <Globe className="size-3" />
                               </a>
                             ) : null}
                           </>
                         ) : (
-                          <span>Studio page</span>
+                          <>
+                            <span>Studio page</span>
+                            <a
+                              href={`${base}${p.file}`}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              aria-label={`Open ${p.file}`}
+                              className="ml-auto shrink-0 rounded p-1 text-faint hover:bg-hover hover:text-fg"
+                            >
+                              <ExternalLink className="size-3" />
+                            </a>
+                          </>
                         )}
+                        <Tip label="Delete page">
+                          <Button variant="ghost" size="icon-sm" aria-label={`Delete ${p.file}`} onClick={() => delPage.mutate(p.file)}>
+                            <Trash2 />
+                          </Button>
+                        </Tip>
                       </div>
                     </figcaption>
                   </figure>

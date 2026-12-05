@@ -502,13 +502,42 @@ function save(dir, page) {
   return file;
 }
 
-/** Rename a captured page in the overview. The file keeps its name. */
-function rename(dir, file, title) {
+// Rename a captured page and its thumbnail in place. `name` is the new base
+// name; the .html extension and the capture's URL/title are kept. The
+// screenshot sits next to its page and shares its name, so it moves too.
+function rename(dir, file, name) {
   const meta = readMeta(dir);
-  if (!meta.pages[file]) return null;
-  meta.pages[file].title = String(title || '').trim().slice(0, 120);
+  const info = meta.pages[file];
+  if (!info || !fs.existsSync(path.join(dir, file))) return null;
+  const base = String(name || '').trim();
+  if (!base || /[\\/]/.test(base) || base.startsWith('.')) return null;
+  const ext = path.extname(file);
+  const next = base.toLowerCase().endsWith(ext.toLowerCase()) ? base.slice(0, base.length - ext.length) + ext : base + ext;
+  if (!next || next.startsWith('.') || /[\\/]/.test(next)) return null;
+  if (next !== file && fs.existsSync(path.join(dir, next))) return null;
+  fs.renameSync(path.join(dir, file), path.join(dir, next));
+  if (info.shot && fs.existsSync(path.join(dir, info.shot))) {
+    const shotExt = path.extname(info.shot);
+    const newShot = next.replace(/\.html?$/i, '') + shotExt;
+    fs.renameSync(path.join(dir, info.shot), path.join(dir, newShot));
+    info.shot = newShot;
+  }
+  delete meta.pages[file];
+  meta.pages[next] = info;
   writeMeta(dir, meta);
-  return { file, url: meta.pages[file].url, title: meta.pages[file].title, at: meta.pages[file].at || 0, shot: meta.pages[file].shot || null };
+  return next;
+}
+
+// Delete a captured page: its HTML, its thumbnail and its capture record.
+function remove(dir, file) {
+  const meta = readMeta(dir);
+  const info = meta.pages[file];
+  if (!info) return false;
+  if (fs.existsSync(path.join(dir, file))) fs.rmSync(path.join(dir, file), { force: true });
+  if (info.shot && fs.existsSync(path.join(dir, info.shot))) fs.rmSync(path.join(dir, info.shot), { force: true });
+  delete meta.pages[file];
+  writeMeta(dir, meta);
+  return true;
 }
 
 function list(dir) {
@@ -524,7 +553,7 @@ function list(dir) {
 }
 
 module.exports = {
-  capture: snapshot, save, rename, list, slugify,
+  capture: snapshot, save, rename, remove, list, slugify,
   parseTarget, isPrivateAddress, assertPublicHost,
   liveSession, sessions, forgetSession, CaptureError,
 };

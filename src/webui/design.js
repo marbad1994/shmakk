@@ -243,6 +243,36 @@ function writeFile(dir, relPath, content) {
   return true;
 }
 
+// Rename a canvas file in place. `toName` is the new base name; the extension
+// is kept from the source so a page stays a page. Returns the new relative
+// path, or null when the source is missing, the name is unsafe or it collides.
+function rename(dir, relPath, toName) {
+  const real = resolveFile(dir, relPath);
+  if (!real) return null;
+  const base = String(toName || '').trim();
+  if (!base || /[\\/]/.test(base) || base.startsWith('.')) return null;
+  const ext = path.extname(real);
+  const next = base.toLowerCase().endsWith(ext.toLowerCase()) ? base.slice(0, base.length - ext.length) + ext : base + ext;
+  if (!next || next.startsWith('.')) return null;
+  const target = path.join(path.dirname(real), next);
+  const rel = path.relative(dir, target);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  if (rel.split(path.sep).some((seg) => seg.startsWith('.'))) return null;
+  if (target === real) return path.relative(dir, real).split(path.sep).join('/');
+  if (fs.existsSync(target)) return null;
+  try {
+    fs.renameSync(real, target);
+    return rel.split(path.sep).join('/');
+  } catch { return null; }
+}
+
+// Delete a canvas file. Returns true when it was removed.
+function remove(dir, relPath) {
+  const real = resolveFile(dir, relPath);
+  if (!real) return false;
+  try { fs.rmSync(real, { force: true }); return true; } catch { return false; }
+}
+
 // Context the AI composer sends so a targeted edit lands on the right element.
 function elementEditHint(file, element) {
   if (!file && !element) return null;
@@ -337,4 +367,4 @@ Working style
 - When refining, change only what was asked and keep the rest stable.
 - Finish with a short note: what you made, the key decisions, and one or two things worth trying next.`;
 
-module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, branch, writeFile, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, viewHint, VERSIONS, COMPARE };
+module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, branch, writeFile, rename, remove, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, viewHint, VERSIONS, COMPARE };
