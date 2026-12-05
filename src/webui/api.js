@@ -28,6 +28,7 @@ const terminal = require('./terminal');
 const { createGitHub, GitHubError } = require('./github');
 const design = require('./design');
 const pageCapture = require('./page-capture');
+const componentLib = require('./components');
 const studio = require('./design-studio');
 const imageProviders = require('./image-providers');
 const { AutomationError } = require('./automations');
@@ -1672,6 +1673,21 @@ function createApi(app) {
     } catch (e) {
       throw new HttpError(400, e.message);
     }
+  });
+
+  // The component library: presets ship in the bundle, what someone writes in
+  // the creator is stored here so it follows them between designs.
+  add('GET', '/api/components', () => ({ components: componentLib.list(), categories: componentLib.CATEGORIES }));
+  add('POST', '/api/components', ({ body }) => {
+    try {
+      return componentLib.save(body || {});
+    } catch (e) {
+      throw new HttpError(e.status || 400, e.message);
+    }
+  });
+  add('DELETE', '/api/components/:id', ({ params }) => {
+    if (!componentLib.remove(params.id)) throw new HttpError(404, 'component not found');
+    return { ok: true };
   });
 
   add('GET', '/api/design/:id/tokens', ({ params, query }) => {

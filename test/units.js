@@ -1652,6 +1652,35 @@ test('webui store: conversations round-trip and live states settle on load', () 
   assert.strictEqual(store.listConversations().length, 0);
 }));
 
+test('webui components: saved blocks round-trip, keep their id on edit, and refuse scripts', () => withTempHome(() => {
+  const lib = require('../src/webui/components');
+  assert.strictEqual(lib.list().length, 0);
+  assert.throws(() => lib.save({ name: '', markup: '<div></div>' }), /name/i);
+  assert.throws(() => lib.save({ name: 'X', markup: 'not markup' }), /markup/i);
+  assert.throws(() => lib.save({ name: 'X', markup: '<div></div><script>alert(1)</script>' }), /script/i);
+  assert.throws(() => lib.save({ name: 'X', markup: '<div></div>', category: 'nope' }), /category/i);
+
+  const made = lib.save({ name: 'Price card', category: 'pricing', description: 'one plan', markup: '<div class="p">€9</div>', tags: ['plan'] });
+  assert.strictEqual(made.id, 'mine-price-card');
+  assert.strictEqual(lib.list().length, 1);
+  assert.strictEqual(lib.get(made.id).name, 'Price card');
+
+  // A second piece with the same name gets its own file instead of clobbering.
+  const second = lib.save({ name: 'Price card', markup: '<div class="p">€19</div>' });
+  assert.strictEqual(second.id, 'mine-price-card-2');
+  assert.strictEqual(lib.list().length, 2);
+
+  const edited = lib.save({ id: made.id, name: 'Price card', markup: '<div class="p">€12</div>' });
+  assert.strictEqual(edited.id, made.id);
+  assert.strictEqual(edited.createdAt, made.createdAt);
+  assert.match(lib.get(made.id).markup, /12/);
+
+  assert.strictEqual(lib.remove(made.id), true);
+  assert.strictEqual(lib.remove(made.id), false);
+  assert.strictEqual(lib.list().length, 1);
+  assert.throws(() => lib.save({ id: '../../etc/passwd', name: 'X', markup: '<div></div>' }), /saved component id/);
+}));
+
 test('webui terminal: settings map onto CLI flags', () => {
   const { cliFlags } = require('../src/webui/terminal');
   assert.deepStrictEqual(cliFlags({ review: true, yesFiles: true, profile: 'deep' }, '/w'), ['--review', '--yes-files', '--profile', 'deep', '--workspace', '/w']);
