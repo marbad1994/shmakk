@@ -348,18 +348,19 @@ const TOOLS = [
   }},
   { type: 'function', function: {
     name: 'design_logo',
-    description: 'Draw or change the logo for this design, on the same canvas the person sees in the Logo pane. Shapes: rect, ellipse, line, path, text, image. Use it to build a mark from primitives (a monogram, a geometric mark, a wordmark) instead of writing an SVG file. Call it with op "read" first to see the canvas and the items already on it. Coordinates are in canvas units (default 512 by 512, origin top left).',
+    description: 'Draw or change the logo for this design, on the same canvas the person sees in the Logo pane. Shapes: rect, ellipse, line, path, text, image. Use it to build a mark from primitives (a monogram, a geometric mark, a wordmark) instead of writing an SVG file. Call it with op "read" first to see the canvas and the items already on it. The design also carries light, dark and grayscale logo, icon and wordmark variants derived from the base art; pass variantId to edit one, or {"op":"variants"} to re-derive the family. Coordinates are in canvas units (default 512 by 512, origin top left).',
     parameters: {
       type: 'object',
       required: ['ops'],
       properties: {
+        variantId: { type: 'string', description: 'Edit this variant instead of the base canvas; ids come back in the read result' },
         ops: {
           type: 'array',
-          description: 'Applied in order. add/update/remove/reorder/set/clear/text mutate; read only reports.',
+          description: 'Applied in order. add/update/remove/reorder/set/clear/text mutate; variants regenerates the family; read only reports.',
           items: {
             type: 'object',
             properties: {
-              op: { type: 'string', enum: ['read', 'add', 'update', 'remove', 'reorder', 'set', 'clear', 'text'] },
+              op: { type: 'string', enum: ['read', 'add', 'update', 'remove', 'reorder', 'set', 'clear', 'text', 'variants'] },
               id: { type: 'string', description: 'Item id for update/remove/reorder' },
               to: { type: 'number', description: 'New z-index for reorder: 0 is the bottom, items.length the top (op reorder)' },
               item: { type: 'object', description: 'The shape: {type, x, y, w, h, fill, stroke, strokeWidth, r, text, size, weight, font, tracking, anchor, href, rotate, opacity, hidden, locked, label}' },
@@ -1158,25 +1159,38 @@ function designLogo(roots, args) {
   let current = doc.readDoc(dir);
   const ops = Array.isArray(args.ops) ? args.ops : Array.isArray(args.op) ? [args] : [];
   if (!ops.length) return { error: 'ops is required' };
+  const variantId = typeof args.variantId === 'string' && args.variantId ? args.variantId : null;
+  const kindOf = (o) => String((o && o.op) || '').toLowerCase();
+  const wantsVariants = ops.some((o) => kindOf(o) === 'variants');
+  const mutating = ops.filter((o) => kindOf(o) !== 'read' && kindOf(o) !== 'variants');
   let touched = [];
   try {
-    const applied = doc.applyOps(current, ops.filter((o) => String(o.op || '').toLowerCase() !== 'read'));
-    current = applied.doc;
-    touched = applied.touched;
-    if (ops.some((o) => String(o.op || '').toLowerCase() !== 'read')) doc.writeDoc(dir, current);
+    if (wantsVariants) {
+      current = doc.writeDoc(dir, { ...current, variants: doc.generateVariants(current) });
+    }
+    if (mutating.length) {
+      const applied = doc.applyOps(current, mutating, variantId);
+      current = applied.doc;
+      touched = applied.touched;
+      doc.writeDoc(dir, current);
+    }
   } catch (e) {
     return { error: e.message };
   }
   const assets = [];
   try { assets.push(...require('./webui/design-studio').listAssets(dir).map((a) => a.path)); } catch {}
+  const active = variantId ? current.variants.find((v) => v.id === variantId) : null;
+  const art = active || current;
   return {
-    width: current.width,
-    height: current.height,
-    background: current.background,
+    width: art.width,
+    height: art.height,
+    background: art.background,
+    variantId: active ? active.id : null,
     touched,
-    items: current.items.map((it) => (it.type === 'text' ? it : { ...it })),
+    items: art.items.map((it) => (it.type === 'text' ? it : { ...it })),
+    variants: current.variants.map((v) => ({ id: v.id, name: v.name, kind: v.kind, theme: v.theme, width: v.width, height: v.height, items: v.items.length })),
     assets,
-    hint: 'The person sees this immediately in the Logo pane. Radial marks read better than straight edges at small sizes; keep the mark inside the middle 80% of the canvas.',
+    hint: 'The person sees this immediately in the Logo pane. Radial marks read better than straight edges at small sizes; keep the mark inside the middle 80% of the canvas. This design now carries light, dark and grayscale logo, icon and wordmark variants: pass variantId to edit one, or add an op {"op":"variants"} to re-derive the whole family from the base art.',
   };
 }
 

@@ -664,8 +664,22 @@ function logoSvgString(dir) {
   return logoDoc.toSvg(logoDoc.readDoc(dir));
 }
 
-function applyLogoOps(dir, ops) {
-  const applied = logoDoc.applyOps(logoDoc.readDoc(dir), Array.isArray(ops) ? ops : []);
+// Every variant the doc carries, rendered. The gallery shows these; opening
+// one edits the same item list through applyLogoOps' variantId.
+function logoVariants(dir) {
+  const doc = logoDoc.readDoc(dir);
+  return doc.variants.map((v) => ({ ...v, svg: logoDoc.toSvg(doc, v.id) }));
+}
+
+function generateLogoVariants(dir) {
+  const doc = logoDoc.readDoc(dir);
+  const variants = logoDoc.generateVariants(doc);
+  logoDoc.writeDoc(dir, { ...doc, variants });
+  return logoVariants(dir);
+}
+
+function applyLogoOps(dir, ops, variantId) {
+  const applied = logoDoc.applyOps(logoDoc.readDoc(dir), Array.isArray(ops) ? ops : [], variantId || null);
   logoDoc.writeDoc(dir, applied.doc);
   return applied.doc;
 }
@@ -689,7 +703,29 @@ async function saveLogoFromCanvas(dir, name) {
     fs.copyFileSync(src, path.join(outDir, 'assets', base));
     svg = svg.split(`"${it.href}"`).join(`assets/${base}`);
   }
-  return saveLogoSvgs(dir, { name, markSvg: svg, fullSvg: svg });
+  const saved = await saveLogoSvgs(dir, { name, markSvg: svg, fullSvg: svg });
+  // The derived family goes into the kit too: one SVG per kind and colourway,
+  // all from the same document the canvas edits. They live in variants/ so they
+  // never collide with the plain logo-light/logo-dark files above.
+  const extra = [];
+  const variantDir = path.join(outDir, 'variants');
+  for (const v of doc.variants) {
+    if (!extra.length) fs.mkdirSync(variantDir, { recursive: true });
+    const file = `${v.kind}-${v.theme}.svg`;
+    fs.writeFileSync(path.join(variantDir, file), `${logoDoc.toSvg(doc, v.id)}\n`, 'utf8');
+    extra.push(`variants/${file}`);
+  }
+  if (extra.length) {
+    saved.files = [...saved.files, ...extra];
+    const manifestFile = path.join(outDir, 'brand.json');
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+      manifest.files = [...(Array.isArray(manifest.files) ? manifest.files : []), ...extra];
+      manifest.variants = doc.variants.map((v) => ({ file: `variants/${v.kind}-${v.theme}.svg`, kind: v.kind, theme: v.theme, name: v.name }));
+      fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
+    } catch { /* the kit is still usable without manifest bookkeeping */ }
+  }
+  return saved;
 }
 
 // ── export bundles ─────────────────────────────────────────────────────────
@@ -813,6 +849,8 @@ module.exports = {
   saveLogo,
   logoDocument,
   logoSvgString,
+  logoVariants,
+  generateLogoVariants,
   applyLogoOps,
   saveLogoFromCanvas,
   listLogos,

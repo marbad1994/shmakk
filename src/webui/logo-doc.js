@@ -21,6 +21,16 @@ const MAX_ITEMS = 200;
 const MAX_TEXT = 240;
 const TYPES = new Set(['rect', 'ellipse', 'line', 'path', 'text', 'image']);
 
+// A variant is a whole editable document again, derived from the base art:
+// the full lockup, the mark on its own (icon) and the type on its own
+// (wordmark), each in a light, dark and grayscale colourway. They are real
+// documents, not filters, so the person can open any of them and keep editing.
+const THEMES = new Set(['light', 'dark', 'grayscale']);
+const KINDS = new Set(['logo', 'icon', 'wordmark']);
+const MAX_VARIANTS = 24;
+const DARK_BG = '#0b0b0c';
+const LIGHT_INK = '#f4f4f5';
+
 const DEFAULT_DOC = {
   version: 1,
   width: 512,
@@ -155,12 +165,36 @@ function normalizeItem(raw, fallbackType) {
   return box;
 }
 
+function normalizeVariant(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const items = [];
+  for (const it of Array.isArray(raw.items) ? raw.items.slice(0, MAX_ITEMS) : []) {
+    const n = normalizeItem(it);
+    if (n) items.push(n);
+  }
+  return {
+    id: /^[a-z0-9]{6,24}$/i.test(String(raw.id || '')) ? String(raw.id) : id(),
+    name: str(raw.name, 60, 'Variant') || 'Variant',
+    kind: KINDS.has(raw.kind) ? raw.kind : 'logo',
+    theme: THEMES.has(raw.theme) ? raw.theme : 'light',
+    width: clamp(raw.width, CANVAS_MIN, CANVAS_MAX, DEFAULT_DOC.width),
+    height: clamp(raw.height, CANVAS_MIN, CANVAS_MAX, DEFAULT_DOC.height),
+    background: color(raw.background, null),
+    items,
+  };
+}
+
 function normalizeDoc(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const items = [];
   for (const it of Array.isArray(src.items) ? src.items.slice(0, MAX_ITEMS) : []) {
     const n = normalizeItem(it);
     if (n) items.push(n);
+  }
+  const variants = [];
+  for (const v of Array.isArray(src.variants) ? src.variants.slice(0, MAX_VARIANTS) : []) {
+    const n = normalizeVariant(v);
+    if (n) variants.push(n);
   }
   return {
     version: 1,
@@ -173,6 +207,7 @@ function normalizeDoc(raw) {
       mono: str(src.fonts && src.fonts.mono, 120, DEFAULT_DOC.fonts.mono) || DEFAULT_DOC.fonts.mono,
     },
     items,
+    variants,
   };
 }
 
@@ -189,14 +224,169 @@ function readDoc(dir) {
 }
 
 function writeDoc(dir, doc) {
-  const next = normalizeDoc(doc);
+  let next = normalizeDoc(doc);
+  // The moment the first shape lands, the whole family is derived from it:
+  // logo, icon and wordmark in three colourways. They stay editable documents
+  // and are only regenerated when the person asks for it.
+  if (!next.variants.length && next.items.length) next = normalizeDoc({ ...next, variants: generateVariants(next) });
   const file = docPath(dir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
   return next;
 }
 
-// ── the one renderer ───────────────────────────────────────────────────────
+// ── variants: derived, editable documents ──────────────────────────────────
+
+function rgbOf(v) {
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toLowerCase();
+  const named = {
+    white: [255, 255, 255], black: [0, 0, 0], red: [255, 0, 0], green: [0, 128, 0],
+    blue: [0, 0, 255], gray: [128, 128, 128], grey: [128, 128, 128],
+  };
+  if (named[s]) return named[s];
+  if (!s.startsWith('#')) return null;
+  let h = s.slice(1);
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  if (h.length !== 6 && h.length !== 8) return null;
+  const n = parseInt(h.slice(0, 6), 16);
+  if (!Number.isFinite(n)) return null;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+const grayHex = (r, g, b) => `#${[r, g, b]
+  .map((x) => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0')).join('')}`;
+
+const luma = ([r, g, b]) => (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+// Light leaves the art alone; dark flips ink for a dark surface while letting
+// a saturated accent through; grayscale keeps the luminance and drops hue.
+function tint(v, theme) {
+  if (!v) return v;
+  const rgb = rgbOf(v);
+  if (!rgb) return v;
+  if (theme === 'grayscale') {
+    const g = Math.round(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]);
+    return grayHex(g, g, g);
+  }
+  const l = luma(rgb);
+  if (l < 0.42) return LIGHT_INK;
+  if (l > 0.92) return DARK_BG;
+  return v;
+}
+
+function recolorItem(item, theme) {
+  const out = { ...item };
+  if (item.fill) out.fill = tint(item.fill, theme);
+  if (item.stroke) out.stroke = tint(item.stroke, theme);
+  return out;
+}
+
+// Approximate bounds, good enough to crop and centre: text by its advance,
+// paths by the numbers in `d`, the rest by their box.
+function itemBox(it) {
+  if (it.type === 'line') {
+    const x = Math.min(it.x1, it.x2);
+    const y = Math.min(it.y1, it.y2);
+    return { x, y, w: Math.abs(it.x2 - it.x1), h: Math.abs(it.y2 - it.y1) };
+  }
+  if (it.type === 'text') {
+    return { x: it.x, y: it.y, w: Math.max(12, it.text.length * it.size * 0.6), h: it.size };
+  }
+  if (it.type === 'path') {
+    const nums = (it.d.match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
+    const xs = nums.filter((_, i) => i % 2 === 0);
+    const ys = nums.filter((_, i) => i % 2 === 1);
+    if (!xs.length || !ys.length) return { x: it.x, y: it.y, w: 64, h: 64 };
+    const minX = Math.min(...xs);
+    const minY = Math.min(...ys);
+    return {
+      x: it.x + minX, y: it.y + minY,
+      w: Math.max(1, Math.max(...xs) - minX),
+      h: Math.max(1, Math.max(...ys) - minY),
+    };
+  }
+  return { x: it.x, y: it.y, w: it.w, h: it.h };
+}
+
+function shiftItem(it, dx, dy) {
+  const out = { ...it, x: it.x + dx, y: it.y + dy };
+  if (it.type === 'line') {
+    out.x1 = it.x1 + dx;
+    out.y1 = it.y1 + dy;
+    out.x2 = it.x2 + dx;
+    out.y2 = it.y2 + dy;
+  }
+  return out;
+}
+
+// Crop a subset of the art to its own canvas: a square for an icon, a snug
+// box for a wordmark. Everything keeps its geometry, so the result is edited
+// exactly like the base canvas.
+function fitItems(items, kind) {
+  const boxes = items.map(itemBox);
+  const minX = Math.min(...boxes.map((b) => b.x));
+  const minY = Math.min(...boxes.map((b) => b.y));
+  const maxX = Math.max(...boxes.map((b) => b.x + b.w));
+  const maxY = Math.max(...boxes.map((b) => b.y + b.h));
+  const w = Math.max(1, maxX - minX);
+  const h = Math.max(1, maxY - minY);
+  const pad = Math.max(8, Math.round(Math.max(w, h) * 0.08));
+  if (kind === 'icon') {
+    const side = Math.max(CANVAS_MIN, Math.ceil(Math.max(w, h) + pad * 2));
+    return {
+      width: side,
+      height: side,
+      items: items.map((it) => shiftItem(it, (side - w) / 2 - minX, (side - h) / 2 - minY)),
+    };
+  }
+  return {
+    width: Math.max(CANVAS_MIN, Math.ceil(w + pad * 2)),
+    height: Math.max(CANVAS_MIN, Math.ceil(h + pad * 2)),
+    items: items.map((it) => shiftItem(it, pad - minX, pad - minY)),
+  };
+}
+
+const VARIANT_NAME = {
+  logo: { light: 'Logo light', dark: 'Logo dark', grayscale: 'Logo grayscale' },
+  icon: { light: 'Icon light', dark: 'Icon dark', grayscale: 'Icon grayscale' },
+  wordmark: { light: 'Wordmark light', dark: 'Wordmark dark', grayscale: 'Wordmark grayscale' },
+};
+
+function generateVariants(doc) {
+  const d = normalizeDoc(doc);
+  if (!d.items.length) return [];
+  const marks = d.items.filter((it) => it.type !== 'text');
+  const type = d.items.filter((it) => it.type === 'text');
+  const out = [];
+  const add = (kind, theme) => {
+    const source = kind === 'icon' ? marks : kind === 'wordmark' ? type : d.items;
+    if (!source.length) return;
+    const shaped = kind === 'logo'
+      ? { width: d.width, height: d.height, items: source.map((it) => ({ ...it })) }
+      : fitItems(source, kind);
+    const dark = theme === 'dark';
+    const variant = normalizeVariant({
+      id: id(),
+      name: VARIANT_NAME[kind][theme],
+      kind,
+      theme,
+      width: shaped.width,
+      height: shaped.height,
+      background: dark ? DARK_BG : kind === 'logo' ? d.background : null,
+      items: shaped.items.map((it) => (theme === 'light' ? it : recolorItem(it, theme))),
+    });
+    if (variant) out.push(variant);
+  };
+  for (const theme of ['light', 'dark', 'grayscale']) {
+    add('logo', theme);
+    add('icon', theme);
+    add('wordmark', theme);
+  }
+  return out;
+}
+
+
 
 const attrs = (o) => Object.entries(o)
   .filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== false)
@@ -236,13 +426,18 @@ function itemToSvg(item) {
   }
 }
 
-function toSvg(doc) {
+function toSvg(doc, variantId) {
   const d = normalizeDoc(doc);
-  const bg = d.background ? `<rect x="0" y="0" width="${d.width}" height="${d.height}" fill="${escapeXml(d.background)}" />` : '';
+  const v = variantId ? d.variants.find((x) => x.id === String(variantId)) : null;
+  const width = v ? v.width : d.width;
+  const height = v ? v.height : d.height;
+  const background = v ? v.background : d.background;
+  const items = v ? v.items : d.items;
+  const bg = background ? `<rect x="0" y="0" width="${width}" height="${height}" fill="${escapeXml(background)}" />` : '';
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${d.width} ${d.height}" width="${d.width}" height="${d.height}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">`,
     bg,
-    ...d.items.map(itemToSvg),
+    ...items.map(itemToSvg),
     '</svg>',
   ].filter(Boolean).join('\n');
 }
@@ -250,9 +445,23 @@ function toSvg(doc) {
 // ── operations, shared by the canvas API and the agent tool ────────────────
 
 // Applies a batch in order. `read` and `list_assets` are answered by the
-// caller; everything here mutates one document.
-function applyOps(doc, ops) {
-  let cur = normalizeDoc(doc);
+// caller; everything here mutates one document. With a `variantId` the same
+// ops target that variant, so the canvas edits base and variants identically.
+function applyOps(doc, ops, variantId) {
+  const baseDoc = normalizeDoc(doc);
+  const target = variantId ? baseDoc.variants.find((v) => v.id === String(variantId)) : null;
+  if (variantId && !target) throw new Error(`no variant ${variantId}`);
+  let cur = target
+    ? {
+        version: 1,
+        width: target.width,
+        height: target.height,
+        background: target.background,
+        fonts: baseDoc.fonts,
+        items: target.items.map((it) => ({ ...it })),
+        variants: [],
+      }
+    : baseDoc;
   const touched = [];
   for (const op of Array.isArray(ops) ? ops.slice(0, 60) : []) {
     const kind = String((op && op.op) || '').toLowerCase();
@@ -317,7 +526,12 @@ function applyOps(doc, ops) {
     }
     throw new Error(`unknown op "${kind}"`);
   }
-  return { doc: cur, touched };
+  if (target) {
+    const next = normalizeVariant({ ...target, width: cur.width, height: cur.height, background: cur.background, items: cur.items });
+    const variants = baseDoc.variants.map((v) => (v.id === target.id ? next : v)).filter(Boolean);
+    return { doc: normalizeDoc({ ...baseDoc, variants }), touched };
+  }
+  return { doc: normalizeDoc(cur), touched };
 }
 
 module.exports = {
@@ -326,12 +540,16 @@ module.exports = {
   docPath,
   normalizeDoc,
   normalizeItem,
+  normalizeVariant,
   readDoc,
   writeDoc,
   toSvg,
   applyOps,
+  generateVariants,
   itemToSvg,
   escapeXml,
   href,
   TYPES,
+  THEMES,
+  KINDS,
 };
