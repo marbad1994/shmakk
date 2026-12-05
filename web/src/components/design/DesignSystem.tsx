@@ -103,9 +103,13 @@ export function DesignSystem({ convId, running }: { convId: string | null; runni
   const [tokens, setTokens] = useState<Tokens | null>(null);
   const [dirty, setDirty] = useState(false);
 
+  // The design is the truth, not a file saved on the side: opening the system
+  // reads the colours and type straight off the design, so an old chat shows
+  // the values it was built with. The save file only matters until the design
+  // has custom properties of its own.
   const { data, isLoading } = useQuery({
     queryKey: ['design-tokens', convId],
-    queryFn: () => api.get<TokensResponse>(`/api/design/${convId}/tokens`),
+    queryFn: () => api.get<TokensResponse>(`/api/design/${convId}/tokens?infer=1`),
     enabled: !!convId,
   });
   useEffect(() => { if (data) { setTokens(data.tokens); setDirty(false); } }, [data]);
@@ -120,16 +124,18 @@ export function DesignSystem({ convId, running }: { convId: string | null; runni
     setDirty(true);
   };
 
+  // Read the colours and type off the design again. This is a read, not a save:
+  // nothing is written until "Update design" pushes the system back into the
+  // pages. Import and update are the two directions of the back and forth.
   const importTokens = useMutation({
     mutationFn: async () => {
       const inferred = await api.get<{ tokens: Tokens }>(`/api/design/${convId}/tokens?infer=1`);
-      return api.put<TokensResponse>(`/api/design/${convId}/tokens`, { tokens: inferred.tokens });
+      return inferred.tokens;
     },
-    onSuccess: (saved) => {
-      setTokens(saved.tokens);
+    onSuccess: (tokens) => {
+      setTokens(tokens);
       setDirty(false);
-      toast.success('Imported the system from the design');
-      void qc.invalidateQueries({ queryKey: ['design-tokens', convId] });
+      toast.success('Read the colours and type from the design');
     },
     onError: (e: Error) => toast.error(e.message),
   });

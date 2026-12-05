@@ -258,7 +258,7 @@ function inferTokens(dir) {
       const name = slug(m[1]);
       const value = m[2].trim().slice(0, 80);
       if (!name || !value) continue;
-      if (/^(#[0-9a-f]{3,8}|rgba?\(|hsla?\()/i.test(value)) colors.set(name, value);
+      if (/^(#[0-9a-f]{3,8}|rgba?\(|hsla?\()/i.test(value)) { if (!colors.has(name)) colors.set(name, value); }
       else if (/^\d+(\.\d+)?px$/.test(value) && /radius|round/.test(name)) radii.set(name, Number(value.replace('px', '')));
       else if (/^\d+(\.\d+)?px$/.test(value) && /space|gap|pad/.test(name)) spaces.add(Number(value.replace('px', '')));
       else if (/(^|-)font|family/.test(name) && /[a-z]/i.test(value)) fonts.set(name, value.replace(/["']/g, '').split(',')[0].trim());

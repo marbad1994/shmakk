@@ -1309,6 +1309,34 @@ function createApi(app) {
     const dir = design.ensureDir(conv.id);
     return { base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`, dir, files: design.listFiles(dir), versions: design.listVersions(dir), captures: pageCapture.list(dir).pages };
   });
+  // The pages overview for the current design: every page it has, whether the
+  // agent wrote it or it was captured from a live site, in one list. Capture
+  // metadata (where it came from, its thumbnail, its display title) is folded
+  // over the plain file list so both kinds sit in the same grid.
+  add('GET', '/api/design/:id/pages', ({ params }) => {
+    const conv = designConv(params.id);
+    const dir = design.ensureDir(conv.id);
+    const captured = new Map(pageCapture.list(dir).pages.map((p) => [p.file, p]));
+    const pages = design.listFiles(dir)
+      .filter((f) => f.previewable && !/^(brand|art)\//.test(f.path))
+      .map((f) => {
+        const c = captured.get(f.path);
+        return {
+          file: f.path,
+          url: c ? c.url : '',
+          title: c ? c.title : '',
+          at: c ? c.at : f.mtime,
+          shot: c ? c.shot : null,
+          captured: !!c,
+        };
+      });
+    return {
+      convId: conv.id,
+      title: conv.title,
+      base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`,
+      pages,
+    };
+  });
   add('GET', '/api/design/:id/file', ({ params, query }) => {
     const conv = designConv(params.id);
     const hit = design.resolveArtifact(app.artifactSecret, conv.id, design.sign(app.artifactSecret, conv.id), String(query.path || ''));
