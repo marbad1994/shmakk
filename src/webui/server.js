@@ -571,6 +571,14 @@ async function startWebServer(opts = {}) {
     const unsub = live.subscribe({
       onMessage: (s) => { if (ws.readyState === 1) { try { ws.send(s); } catch {} } },
     });
+    // Tell the pane whether the shared browser is a visible window, since that
+    // is what decides whether a sign-in page will accept it.
+    try {
+      const browserTool = require('../browser');
+      if (typeof browserTool.mode === 'function') {
+        ws.send(JSON.stringify({ t: 'mode', ...browserTool.mode() }));
+      }
+    } catch { /* browser.js is optional */ }
     ws.on('message', (data) => {
       let msg;
       try { msg = JSON.parse(data.toString('utf8')); } catch { return; }
@@ -591,6 +599,15 @@ async function startWebServer(opts = {}) {
       }
       if (msg && msg.t === 'viewport' && msg.width && msg.height) {
         live.setViewport(msg.width, msg.height).catch(() => {});
+      }
+      // Relaunch the same profile in a visible window (or back to the quiet one).
+      // The profile directory is unchanged, so sign-ins made in the window stay.
+      if (msg && msg.t === 'mode') {
+        const browserTool = require('../browser');
+        if (typeof browserTool.relaunch !== 'function') return;
+        live.restart(() => browserTool.relaunch({ headful: msg.headful !== false })).then((res) => {
+          if (ws.readyState === 1) { try { ws.send(JSON.stringify({ t: 'mode', ...res })); } catch {} }
+        });
       }
       if (msg && msg.t === 'inspect') {
         live.inspect(msg.x, msg.y).then((res) => {

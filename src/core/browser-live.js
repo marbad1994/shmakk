@@ -313,6 +313,23 @@ async function input(event) {
   } catch {}
 }
 
+// Swap the page out from under the pane without dropping the stream: used when
+// the same profile relaunches in a visible window so a person can sign in.
+async function restart(swap) {
+  const keepStreaming = streaming || subscribers.size > 0;
+  await stopScreencast();
+  let result = null;
+  try {
+    result = await swap();
+  } catch (e) {
+    result = { error: e.message };
+  }
+  hasPage = false;
+  if (keepStreaming) await startScreencast();
+  emitState();
+  return result;
+}
+
 function reset() {
   hasPage = false;
   lastMeta = null;
@@ -322,4 +339,4 @@ function reset() {
   stopScreencast().then(() => emitState()).catch(() => emitState());
 }
 
-module.exports = { setPageProvider, subscribe, input, notify, show, navigate, command, setViewport, resetViewport, inspect, reset };
+module.exports = { setPageProvider, subscribe, input, notify, show, navigate, command, setViewport, resetViewport, inspect, restart, reset };

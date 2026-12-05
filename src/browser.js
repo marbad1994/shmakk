@@ -36,6 +36,41 @@ function isAvailable() {
   try { require.resolve('playwright'); return true; } catch { return false; }
 }
 
+// Sign-in pages decide whether the browser is worth trusting, and Playwright's
+// bundled Chromium fails that test twice over: it is not the branded build, and
+// headless mode puts "HeadlessChrome" in the user agent, which is what Google
+// answers with "This browser or app may not be secure". Google Chrome, when it
+// is installed, is the build those pages expect. Falls back to the bundle.
+const CHROME_CHANNELS = process.env.SHMAKK_BROWSER_CHANNEL
+  ? [process.env.SHMAKK_BROWSER_CHANNEL]
+  : ['chrome', 'msedge'];
+
+function chromeChannel() {
+  for (const channel of CHROME_CHANNELS) {
+    const names = channel === 'chrome'
+      ? ['google-chrome-stable', 'google-chrome', 'chrome', 'google-chrome-beta']
+      : ['microsoft-edge-stable', 'microsoft-edge', 'msedge'];
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      if (!dir) continue;
+      for (const name of names) {
+        try { if (fs.existsSync(path.join(dir, name))) return channel; } catch { /* unreadable dir */ }
+      }
+    }
+  }
+  return null;
+}
+
+// A visible window is the only way to sign in somewhere that refuses an
+// automated browser, and it is also the only way to use a passkey or a phone
+// prompt comfortably. Off by default so ordinary browsing never pops a window;
+// SHMAKK_BROWSER_HEADFUL=1 makes it the default, and the live pane can ask for
+// one for the rest of the session.
+function wantsHeadful() {
+  return process.env.SHMAKK_BROWSER_HEADFUL === '1';
+}
+
+let headful = false;
+
 async function ensurePage() {
   // A driver that died leaves `page` pointing at nothing; a profile on disk
   // means relaunching costs the page, not the sign-ins.
@@ -61,13 +96,24 @@ async function ensurePage() {
     // this is a normal browser, just one shmakk can drive.
     const dir = profileDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    context = await pw.chromium.launchPersistentContext(dir, {
+    headful = headful || wantsHeadful();
+    const options = {
       viewport: { width: 1280, height: 720 },
       locale: 'en-US',
       timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
       ignoreHTTPSErrors: false,
+      headless: !headful,
       args: ['--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
-    });
+    };
+    const channel = chromeChannel();
+    try {
+      context = await pw.chromium.launchPersistentContext(dir, channel ? { ...options, channel } : options);
+    } catch (e) {
+      // No branded build after all: the bundle still works for everything that
+      // does not ask who the browser is.
+      if (!channel) throw e;
+      context = await pw.chromium.launchPersistentContext(dir, options);
+    }
     // `navigator.webdriver` is the one automation flag that sign-in pages still
     // read. Hiding it changes nothing about what the page is allowed to reach.
     await context.addInitScript(() => {
@@ -337,6 +383,22 @@ async function dispatchBrowser(args) {
   }
 }
 
+// Swap the same profile into a different kind of window: headless for quiet
+// automation, visible when a person has to sign in or approve with a passkey.
+// The profile directory is unchanged, so cookies and sign-ins survive the swap.
+async function relaunch({ headful: want } = {}) {
+  const next = want === undefined ? true : Boolean(want);
+  await closeBrowser();
+  headful = next;
+  const p = await ensurePage();
+  try { liveStream().notify(p.url()); } catch {}
+  return { ok: true, headful, url: p.url() };
+}
+
+function mode() {
+  return { headful, channel: chromeChannel() };
+}
+
 async function closeBrowser() {
   if (live) { try { live.reset(); } catch {} }
   if (context) {
@@ -360,4 +422,4 @@ function classifyBrowserCommand(args) {
 
 // `ensurePage` / `liveStream` are exported for the web UI's live browser pane:
 // it can ask for the shared page without going through the `browser` tool.
-module.exports = { dispatchBrowser, closeBrowser, isAvailable, classifyBrowserCommand, ensurePage, liveStream };
+module.exports = { dispatchBrowser, closeBrowser, isAvailable, classifyBrowserCommand, ensurePage, liveStream, relaunch, mode };

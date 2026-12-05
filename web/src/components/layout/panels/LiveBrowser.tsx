@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Monitor, RefreshCw, WifiOff } from 'lucide-react';
+import { ArrowUpRight, AppWindow, Monitor, RefreshCw, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
@@ -13,8 +13,9 @@ interface FrameMsg {
 }
 interface StateMsg { t: 'state'; open: boolean; url: string }
 interface UrlMsg { t: 'url'; url: string }
+interface ModeMsg { t: 'mode'; headful?: boolean; error?: string }
 
-type Msg = FrameMsg | StateMsg | UrlMsg | { t: 'pong' };
+type Msg = FrameMsg | StateMsg | UrlMsg | ModeMsg | { t: 'pong' };
 
 /**
  * The live shared browser: streams the page the AI's `browser` tool is driving
@@ -45,6 +46,7 @@ export function LiveBrowser() {
   const [open, setOpen] = useState(false);
   const [frame, setFrame] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(true);
+  const [headful, setHeadful] = useState(false);
   const [dims, setDims] = useState({ w: 1280, h: 720 });
   const imgRef = useRef<HTMLImageElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -70,6 +72,8 @@ export function LiveBrowser() {
           if (msg.url) setUrl(msg.url);
         } else if (msg.t === 'url') {
           setUrl(msg.url);
+        } else if (msg.t === 'mode') {
+          setHeadful(!!msg.headful);
         }
       };
       ws.onclose = () => {
@@ -172,6 +176,26 @@ export function LiveBrowser() {
           {url || (open ? 'Shared browser' : 'No page open yet')}
         </span>
         {!connecting && !open ? <WifiOff className="size-3.5 text-warn" /> : null}
+        <Tip
+          label={
+            headful
+              ? 'A real window is open. Click to go back to the quiet browser.'
+              : 'Open a real window, for signing in to a site that refuses an automated browser.'
+          }
+        >
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={headful ? 'Use the quiet browser' : 'Open a real window'}
+            aria-pressed={headful}
+            onClick={() => {
+              send({ t: 'mode', headful: !headful });
+              setHeadful(!headful);
+            }}
+          >
+            <AppWindow className={headful ? 'text-accent' : undefined} />
+          </Button>
+        </Tip>
         <Tip label="Reload">
           <Button
             variant="ghost"
