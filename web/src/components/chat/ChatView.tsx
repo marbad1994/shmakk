@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, PanelLeftOpen } from 'lucide-react';
+import { ArrowDown, PanelLeftClose, PanelLeftOpen, PictureInPicture2 } from 'lucide-react';
 import type { Item } from '@/lib/types';
 import { useApp } from '@/store/app';
 import { cn } from '@/lib/utils';
 import { useVoice } from '@/hooks/useVoice';
 import { Spinner } from '@/components/ui/misc';
+import { Button } from '@/components/ui/button';
 import { TranscriptItem } from './Items';
 import { Composer } from './Composer';
 import { Welcome } from './Welcome';
 import { RepoBar } from './RepoBar';
 import { DesignPreview } from './DesignPreview';
 import { CompareView } from './CompareView';
+import { FloatingChatPanel } from './FloatingChatPanel';
 import { LogoMaker } from '@/components/design/LogoMaker';
 import { DesignSystem } from '@/components/design/DesignSystem';
 import { useIsMobile } from '@/hooks/useMobile';
@@ -37,6 +39,8 @@ export function ChatView() {
   const setSplit = useDesign((s) => s.setSplit);
   const chatHidden = useDesign((s) => s.chatHidden);
   const setChatHidden = useDesign((s) => s.setChatHidden);
+  const chatDetached = useDesign((s) => s.chatDetached);
+  const setChatDetached = useDesign((s) => s.setChatDetached);
   const pane = useDesign((s) => s.pane);
   const tick = useApp((s) => (s.activeId ? s.designTick[s.activeId] || 0 : 0));
   // On a phone, jump to the preview the first time a design gets files.
@@ -111,9 +115,8 @@ export function ChatView() {
   };
   const nudgeSplit = (dx: number) => setSplit(useDesign.getState().split + dx, { persist: true, total: splitBox.current?.clientWidth });
 
-  const chat = (
-    <div className={cn('relative flex min-h-0 flex-col', design ? 'min-w-0 shrink-0 max-md:w-full max-md:flex-1' : 'flex-1', design && (chatHidden || (mobile && mobileTab !== 'chat')) && 'hidden')}
-      style={design && !mobile ? { width: split } : undefined}>
+  const chatBody = (
+    <>
       {conv?.repo ? <RepoBar conv={conv} running={running} /> : null}
       <div ref={scroller} onScroll={onScroll} className="scroll-touch min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
         {loading ? (
@@ -137,6 +140,23 @@ export function ChatView() {
         </button>
       ) : null}
       <Composer mode={mode} running={running} activity={activity} mic={voice.mic} speaking={voice.speaking} onMic={onMic} onStopSpeaking={voice.stopSpeaking} />
+    </>
+  );
+
+  const chat = (
+    <div className={cn('relative flex min-h-0 flex-col', design ? 'min-w-0 shrink-0 max-md:w-full max-md:flex-1' : 'flex-1', design && (chatHidden || (mobile && mobileTab !== 'chat')) && 'hidden')}
+      style={design && !mobile ? { width: split } : undefined}>
+      {design && !mobile && !chatDetached ? (
+        <div className="flex shrink-0 items-center justify-end gap-0.5 border-b border-line px-1.5 py-1">
+          <Tip label="Float the chat">
+            <Button variant="ghost" size="icon-sm" aria-label="Float the chat" onClick={() => setChatDetached(true)}><PictureInPicture2 /></Button>
+          </Tip>
+          <Tip label="Hide the chat">
+            <Button variant="ghost" size="icon-sm" aria-label="Hide the chat" onClick={() => setChatHidden(true)}><PanelLeftClose /></Button>
+          </Tip>
+        </div>
+      ) : null}
+      {chatBody}
     </div>
   );
   if (!design) return chat;
@@ -163,7 +183,7 @@ export function ChatView() {
   );
 
   return (
-    <div ref={splitBox} className="flex min-h-0 min-w-0 flex-1 max-md:flex-col">
+    <div ref={splitBox} className="relative flex min-h-0 min-w-0 flex-1 max-md:flex-col">
       {mobile ? (
         <div className="flex shrink-0 justify-center border-b border-line bg-panel/60 py-1.5">
           <Segmented
@@ -174,27 +194,34 @@ export function ChatView() {
           />
         </div>
       ) : null}
-      {chat}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize the chat column"
-        aria-valuenow={split}
-        aria-valuemin={SPLIT_MIN}
-        aria-valuemax={SPLIT_MAX}
-        tabIndex={chatHidden ? -1 : 0}
-        onPointerDown={onDividerDown}
-        onDoubleClick={() => setSplit(SPLIT_DEFAULT, { persist: true })}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeSplit(e.shiftKey ? -48 : -16); }
-          else if (e.key === 'ArrowRight') { e.preventDefault(); nudgeSplit(e.shiftKey ? 48 : 16); }
-          else if (e.key === 'Home') { e.preventDefault(); setSplit(SPLIT_DEFAULT, { persist: true }); }
-        }}
-        className={cn('group relative z-10 -ml-1 w-2 shrink-0 cursor-col-resize touch-none focus-visible:outline-none max-md:hidden', chatHidden && 'hidden')}
-      >
-        <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-line transition-colors group-hover:bg-accent group-focus-visible:bg-accent" />
-      </div>
+      {chatDetached ? null : chat}
+      {chatDetached ? null : (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the chat column"
+          aria-valuenow={split}
+          aria-valuemin={SPLIT_MIN}
+          aria-valuemax={SPLIT_MAX}
+          tabIndex={chatHidden ? -1 : 0}
+          onPointerDown={onDividerDown}
+          onDoubleClick={() => setSplit(SPLIT_DEFAULT, { persist: true })}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeSplit(e.shiftKey ? -48 : -16); }
+            else if (e.key === 'ArrowRight') { e.preventDefault(); nudgeSplit(e.shiftKey ? 48 : 16); }
+            else if (e.key === 'Home') { e.preventDefault(); setSplit(SPLIT_DEFAULT, { persist: true }); }
+          }}
+          className={cn('group relative z-10 -ml-1 w-2 shrink-0 cursor-col-resize touch-none focus-visible:outline-none max-md:hidden', chatHidden && 'hidden')}
+        >
+          <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-line transition-colors group-hover:bg-accent group-focus-visible:bg-accent" />
+        </div>
+      )}
       {workspace}
+      {chatDetached && !chatHidden && !mobile ? (
+        <FloatingChatPanel title={conv?.title || 'Chat'} onDock={() => setChatDetached(false)} onHide={() => setChatHidden(true)}>
+          {chatBody}
+        </FloatingChatPanel>
+      ) : null}
     </div>
   );
 }

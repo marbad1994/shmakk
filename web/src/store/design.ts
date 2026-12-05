@@ -51,11 +51,13 @@ export function clampSplit(w: number, total = 0): number {
 interface DesignState {
   split: number;
   chatHidden: boolean;
+  chatDetached: boolean;
   pane: DesignPane;
   layout: LayoutMode;
   setSplit(w: number, opts?: { persist?: boolean; total?: number }): void;
   setChatHidden(hidden: boolean): void;
   toggleChat(): void;
+  setChatDetached(detached: boolean): void;
   setPane(pane: DesignPane): void;
   setLayout(mode: LayoutMode): void;
 }
@@ -63,6 +65,7 @@ interface DesignState {
 export const useDesign = create<DesignState>((set, get) => ({
   split: readSplit(),
   chatHidden: read(HIDDEN_KEY, ['true', 'false'], 'false') === 'true',
+  chatDetached: false,
   pane: read(PANE_KEY, PANES, 'preview'),
   layout: read(LAYOUT_KEY, LAYOUTS, 'off'),
   setSplit(w, opts) {
@@ -78,6 +81,12 @@ export const useDesign = create<DesignState>((set, get) => ({
     const next = !get().chatHidden;
     set({ chatHidden: next });
     persist(HIDDEN_KEY, next);
+  },
+  setChatDetached(detached) {
+    set({ chatDetached: detached });
+    // Floating is a way to view the chat, so it can never be both hidden and
+    // detached; attaching back re-shows it inline.
+    if (detached && get().chatHidden) set({ chatHidden: false });
   },
   setPane(pane) {
     set({ pane });
