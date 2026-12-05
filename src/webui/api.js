@@ -1279,6 +1279,14 @@ function createApi(app) {
     app.broadcast({ t: 'design.changed', convId: conv.id });
     return { ok: true };
   });
+  add('POST', '/api/design/:id/branch', ({ params, body }) => {
+    const conv = designConv(params.id);
+    if (conv.run) throw new HttpError(409, 'wait for the current run to finish');
+    const v = design.branch(design.ensureDir(conv.id), body.version);
+    if (!v) throw new HttpError(404, 'version not found');
+    app.broadcast({ t: 'design.changed', convId: conv.id });
+    return { ok: true, version: v.n };
+  });
   add('PUT', '/api/design/:id/file', ({ params, body }) => {
     const conv = designConv(params.id);
     if (conv.run) throw new HttpError(409, 'wait for the current run to finish');
@@ -1290,7 +1298,7 @@ function createApi(app) {
   add('POST', '/api/design/:id/snapshot', ({ params }) => {
     const conv = designConv(params.id);
     if (conv.run) throw new HttpError(409, 'wait for the current run to finish');
-    const v = design.snapshot(design.ensureDir(conv.id), 'edited in the canvas');
+    const v = design.snapshot(design.ensureDir(conv.id), 'edited in the canvas', 'you');
     if (v) app.broadcast({ t: 'design.changed', convId: conv.id });
     return { ok: true, version: v && v.n };
   });

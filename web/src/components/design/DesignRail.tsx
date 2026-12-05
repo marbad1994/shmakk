@@ -1,4 +1,4 @@
-import { Frame, GitCompareArrows, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
+import { Frame, GitCompareArrows, History, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useDesign, type DesignPane } from '@/store/design';
@@ -42,6 +42,11 @@ export function DesignRail() {
       <Tip label="Compare">
         <button type="button" aria-label="Compare" aria-pressed={view === 'chat' && pane === 'compare'} onClick={() => open('compare')} className={cn(item, view === 'chat' && pane === 'compare' && on)}>
           <GitCompareArrows />
+        </button>
+      </Tip>
+      <Tip label="Version control">
+        <button type="button" aria-label="Version control" aria-pressed={view === 'chat' && pane === 'history'} onClick={() => open('history')} className={cn(item, view === 'chat' && pane === 'history' && on)}>
+          <History />
         </button>
       </Tip>
       <Tip label="Logo maker">

@@ -78,20 +78,20 @@ function listVersions(dir) {
   return names.map(Number).sort((a, b) => a - b).map((n) => {
     let meta = {};
     try { meta = JSON.parse(fs.readFileSync(path.join(root, String(n), '.meta.json'), 'utf8')); } catch {}
-    return { n, at: meta.at || 0, note: meta.note || '', files: meta.files || [] };
+    return { n, at: meta.at || 0, note: meta.note || '', files: meta.files || [], actor: meta.actor || '' };
   });
 }
 
 // Copy the current files into .versions/<n> if anything changed since the last
 // snapshot. Returns the new version, or null when nothing changed.
-function snapshot(dir, note = '') {
-  return snapshotFrom(dir, dir, note);
+function snapshot(dir, note = '', actor = '') {
+  return snapshotFrom(dir, dir, note, false, actor);
 }
 
 // Like snapshot, but from an arbitrary source directory (compare panes commit
 // their own buffer). Bypasses the fingerprint dedup so a save always creates a
 // fresh version rather than re-using an identical one.
-function snapshotFrom(dir, source, note = '', always = false) {
+function snapshotFrom(dir, source, note = '', always = false, actor = '') {
   const files = walk(source);
   if (!files.length) return null;
   const versions = listVersions(dir);
@@ -108,19 +108,19 @@ function snapshotFrom(dir, source, note = '', always = false) {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(path.join(source, f.path), to);
   }
-  const meta = { at: Date.now(), note: String(note).slice(0, 140), files: files.map((f) => f.path), fingerprint: fp };
+  const meta = { at: Date.now(), note: String(note).slice(0, 140), files: files.map((f) => f.path), fingerprint: fp, actor: String(actor).slice(0, 16) };
   fs.writeFileSync(path.join(dest, '.meta.json'), JSON.stringify(meta));
   for (const old of versions.slice(0, Math.max(0, versions.length + 1 - MAX_VERSIONS))) {
     fs.rmSync(path.join(root, String(old.n)), { recursive: true, force: true });
   }
-  return { n, at: meta.at, note: meta.note, files: meta.files };
+  return { n, at: meta.at, note: meta.note, files: meta.files, actor: meta.actor };
 }
 
 // Bring an old version back as the working copy (snapshotting the current one first).
 function restore(dir, n) {
   const src = path.join(dir, VERSIONS, String(Number(n)));
   if (!fs.existsSync(src)) return false;
-  snapshot(dir, 'before restore');
+  snapshot(dir, 'before restore', 'you');
   for (const f of walk(dir)) fs.rmSync(path.join(dir, f.path), { force: true });
   for (const f of walk(src)) {
     const to = path.join(dir, f.path);
@@ -128,6 +128,23 @@ function restore(dir, n) {
     fs.copyFileSync(path.join(src, f.path), to);
   }
   return true;
+}
+
+// Fork a new line from an old version without losing the current one: the tip
+// is snapshotted as a branch point, the old version's files become the working
+// copy, and that copy is snapshotted again as the new head. Both the old line
+// and the fork stay in the list, so nothing is overwritten.
+function branch(dir, n) {
+  const src = path.join(dir, VERSIONS, String(Number(n)));
+  if (!fs.existsSync(src)) return null;
+  snapshot(dir, `branch point before v${Number(n)}`, 'you');
+  for (const f of walk(dir)) fs.rmSync(path.join(dir, f.path), { force: true });
+  for (const f of walk(src)) {
+    const to = path.join(dir, f.path);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(path.join(src, f.path), to);
+  }
+  return snapshotFrom(dir, dir, `branched from v${Number(n)}`, true, 'you');
 }
 
 // ── compare view ──────────────────────────────────────────────────────────
@@ -302,4 +319,4 @@ Working style
 - When refining, change only what was asked and keep the rest stable.
 - Finish with a short note: what you made, the key decisions, and one or two things worth trying next.`;
 
-module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, writeFile, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, VERSIONS, COMPARE };
+module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, branch, writeFile, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, VERSIONS, COMPARE };

@@ -12,6 +12,7 @@ import { Welcome } from './Welcome';
 import { RepoBar } from './RepoBar';
 import { DesignPreview } from './DesignPreview';
 import { CompareView } from './CompareView';
+import { VersionHistory } from './VersionHistory';
 import { FloatingChatPanel } from './FloatingChatPanel';
 import { LogoMaker } from '@/components/design/LogoMaker';
 import { DesignSystem } from '@/components/design/DesignSystem';
@@ -166,7 +167,7 @@ export function ChatView() {
   // only affordance that needs to stay, and it goes with the chat.
   const workspace = (
     <div className={cn('relative min-h-0 min-w-0 flex-1', mobile && mobileTab !== 'workspace' && 'hidden')}>
-      {pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} /> : pane === 'compare' ? <CompareView convId={activeId} running={running} /> : <DesignPreview convId={activeId} running={running} />}
+      {pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} /> : pane === 'history' ? <VersionHistory convId={activeId} running={running} /> : pane === 'compare' ? <CompareView convId={activeId} running={running} /> : <DesignPreview convId={activeId} running={running} />}
       {chatHidden && !mobile ? (
         <Tip label="Show the chat">
           <button
@@ -190,7 +191,7 @@ export function ChatView() {
             label="Pane"
             value={mobileTab}
             onChange={setMobileTab}
-            options={[{ value: 'chat', label: 'chat' }, { value: 'workspace', label: pane === 'preview' ? 'preview' : pane === 'logo' ? 'logo' : pane === 'compare' ? 'compare' : 'system' }]}
+            options={[{ value: 'chat', label: 'chat' }, { value: 'workspace', label: pane === 'preview' ? 'preview' : pane === 'logo' ? 'logo' : pane === 'compare' ? 'compare' : pane === 'history' ? 'history' : 'system' }]}
           />
         </div>
       ) : null}

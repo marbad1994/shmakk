@@ -1297,7 +1297,7 @@ class ChatManager {
     });
     sink.close();
     conv.history = trimHistory(updated || conv.history);
-    try { if (design.snapshot(dir, text)) changed(); } catch {}
+    try { if (design.snapshot(dir, text, 'agent')) changed(); } catch {}
     if (ctrl.signal.aborted) throw new Error('stopped');
   }
 }

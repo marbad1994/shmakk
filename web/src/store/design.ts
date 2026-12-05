@@ -7,7 +7,7 @@ import { create } from 'zustand';
 // divider, the design rail (the thin sidebar that replaces the normal one) and
 // the preview toolbar. Everything is remembered per browser.
 
-export type DesignPane = 'preview' | 'compare' | 'logo' | 'system';
+export type DesignPane = 'preview' | 'compare' | 'history' | 'logo' | 'system';
 export type LayoutMode = 'off' | 'snap' | 'free';
 
 const SPLIT_KEY = 'shmakk.designSplit';
@@ -21,7 +21,7 @@ export const SPLIT_DEFAULT = 460;
 // The preview never gets narrower than this, however far the divider moves.
 const PREVIEW_MIN = 320;
 
-const PANES: DesignPane[] = ['preview', 'compare', 'logo', 'system'];
+const PANES: DesignPane[] = ['preview', 'compare', 'history', 'logo', 'system'];
 const LAYOUTS: LayoutMode[] = ['off', 'snap', 'free'];
 
 function read<T>(key: string, allowed: T[], fallback: T): T {
@@ -54,12 +54,16 @@ interface DesignState {
   chatDetached: boolean;
   pane: DesignPane;
   layout: LayoutMode;
+  // Version shown in the preview, or null for the working copy. Shared so the
+  // history pane can open a step in the studio.
+  previewVersion: number | null;
   setSplit(w: number, opts?: { persist?: boolean; total?: number }): void;
   setChatHidden(hidden: boolean): void;
   toggleChat(): void;
   setChatDetached(detached: boolean): void;
   setPane(pane: DesignPane): void;
   setLayout(mode: LayoutMode): void;
+  setPreviewVersion(version: number | null): void;
 }
 
 export const useDesign = create<DesignState>((set, get) => ({
@@ -68,6 +72,7 @@ export const useDesign = create<DesignState>((set, get) => ({
   chatDetached: false,
   pane: read(PANE_KEY, PANES, 'preview'),
   layout: read(LAYOUT_KEY, LAYOUTS, 'off'),
+  previewVersion: null,
   setSplit(w, opts) {
     const next = clampSplit(w, opts?.total);
     set({ split: next });
@@ -95,5 +100,8 @@ export const useDesign = create<DesignState>((set, get) => ({
   setLayout(mode) {
     set({ layout: mode });
     persist(LAYOUT_KEY, mode);
+  },
+  setPreviewVersion(version) {
+    set({ previewVersion: version });
   },
 }));

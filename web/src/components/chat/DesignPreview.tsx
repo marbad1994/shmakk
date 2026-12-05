@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, History, Minus, Monitor, MousePointerClick, Palette, PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Save, Smartphone, Tablet } from 'lucide-react';
+import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, Minus, Monitor, MousePointerClick, Palette, PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Save, Smartphone, Tablet } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { cn, copyText, relTime } from '@/lib/utils';
+import { cn, copyText } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useHeaderSlot } from '@/components/layout/header-slot';
 import { useDesign } from '@/store/design';
@@ -52,7 +52,10 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const tick = useApp((s) => (convId ? s.designTick[convId] || 0 : 0));
   const { data } = useQuery({ queryKey: ['design', convId, tick], queryFn: () => api.get<DesignData>(`/api/design/${convId}`), enabled: !!convId, placeholderData: (prev) => prev });
   const [file, setFile] = useState<string | null>(null);
-  const [version, setVersion] = useState<number | null>(null); // null = working copy
+  // Version shown in the preview (null = working copy). Shared with the history
+  // pane, which is now the one place that picks a step.
+  const version = useDesign((s) => s.previewVersion);
+  const setVersion = useDesign((s) => s.setPreviewVersion);
   const [device, setDevice] = useState<Device>('desktop');
   const [showCode, setShowCode] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -187,7 +190,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
     );
   }
 
-  const latest = data.versions[data.versions.length - 1];
   // On desktop these controls sit in the app header (the design layout supplies
   // the slot); phones keep them on a bar above the preview.
   const tools = (
@@ -233,20 +235,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         </div>
       )}
 
-      <DropdownMenu>
-        <Tip label="Version history"><DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="font-mono"><History />{version === null ? `v${latest ? latest.n : 1}` : `v${version}`}</Button></DropdownMenuTrigger></Tip>
-        <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-y-auto">
-          <DropdownMenuLabel>Versions</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={version === null ? 'latest' : String(version)} onValueChange={(v) => setVersion(v === 'latest' ? null : Number(v))}>
-            <DropdownMenuRadioItem value="latest">Current</DropdownMenuRadioItem>
-            {[...data.versions].reverse().map((v) => (
-              <DropdownMenuRadioItem key={v.n} value={String(v.n)}>
-                <span className="grid min-w-0"><span>v{v.n} <span className="text-faint">· {relTime(v.at)}</span></span><span className="truncate text-xs text-faint">{v.note || 'snapshot'}</span></span>
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
       <Tip label={version !== null ? 'Edit the current design only' : editMode ? 'Done editing' : 'Edit on canvas'}><Button variant="ghost" size="icon-sm" aria-label="Edit on canvas" aria-pressed={editMode} disabled={version !== null} onClick={toggleEdit} className={editMode ? 'bg-accent/10 text-accent' : undefined}><MousePointerClick /></Button></Tip>
       {editMode ? (
         <DropdownMenu>
