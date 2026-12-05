@@ -138,6 +138,46 @@ const findBy = (node, pred) => {
   const missing = await ask({ type: 'select', ref: 'r99999' }, 'cleared');
   assert.ok(missing, 'a stale ref clears the selection instead of failing');
 
+  // ── dropping a saved component into the page ─────────────────────────────
+  // Nothing selected: it lands at the end of the body.
+  const appended = await ask({ type: 'insert', markup: '<section data-piece="one">Plan A</section>' }, 'inserted');
+  assert.strictEqual(appended.ok, true);
+  assert.ok(appended.html.includes('data-piece="one"'), 'the piece is in the saved html');
+  const atEnd = await inFrame((doc) => {
+    const piece = doc.querySelector('[data-piece="one"]');
+    if (!piece) return 'missing';
+    return piece.parentElement.tagName + ':' + (doc.querySelector('main').compareDocumentPosition(piece) & 4 ? 'after' : 'before');
+  });
+  assert.strictEqual(atEnd, 'BODY:after', 'with no selection it appends to the end of the page');
+
+  // A container selection takes it inside; an inline one takes it after.
+  const mainRef = findBy(first.nodes, (n) => n.tag === 'main').ref;
+  await ask({ type: 'select', ref: mainRef }, 'selected');
+  const intoMain = await ask({ type: 'insert', markup: '<p data-piece="two">Plan B</p>' }, 'inserted');
+  assert.strictEqual(intoMain.ok, true);
+  const parentTag = await inFrame((doc) => doc.querySelector('[data-piece="two"]').parentElement.tagName);
+  assert.strictEqual(parentTag, 'MAIN', 'the piece goes inside the selected container');
+
+  // An inline element cannot hold a block, so the piece lands right after it.
+  const spanIns = await ask({ type: 'insert', markup: '<span data-piece="inline">i</span>' }, 'inserted');
+  assert.strictEqual(spanIns.ok, true);
+  await ask({ type: 'select', ref: spanIns.ref }, 'selected');
+  await ask({ type: 'insert', markup: '<p data-piece="three">Plan C</p>' }, 'inserted');
+  const afterSpan = await inFrame((doc) => {
+    const next = doc.querySelector('[data-piece="inline"]').nextElementSibling;
+    return next ? next.getAttribute('data-piece') : 'none';
+  });
+  assert.strictEqual(afterSpan, 'three', 'an inline selection takes the piece right after it');
+
+  // Scripts in stored markup never reach the live page.
+  const withScript = await ask({ type: 'insert', markup: '<div data-piece="four"><script>window.__pwned = 1<\/script></div>' }, 'inserted');
+  assert.strictEqual(withScript.ok, true);
+  const pwned = await inFrame((doc) => (doc.defaultView ? doc.defaultView.__pwned : window.__pwned) === undefined);
+  assert.strictEqual(pwned, true, 'a script in the markup is dropped');
+
+  const nothing = await ask({ type: 'insert', markup: '   ' }, 'inserted');
+  assert.strictEqual(nothing.ok, false, 'empty markup is refused with an error');
+
   assert.deepStrictEqual(errors, [], 'no page errors: ' + errors.join(' | '));
 
   await browser.close();
