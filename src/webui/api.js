@@ -1597,6 +1597,7 @@ function createApi(app) {
       base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`,
       doc: studio.logoDocument(dir),
       svg: studio.logoSvgString(dir),
+      variants: studio.logoVariants(dir),
       assets: studio.listAssets(dir),
     };
   });
@@ -1604,12 +1605,24 @@ function createApi(app) {
     const conv = designConv(params.id);
     const dir = design.ensureDir(conv.id);
     try {
-      const doc = studio.applyLogoOps(dir, body && body.ops);
+      const doc = studio.applyLogoOps(dir, body && body.ops, body && body.variantId);
       app.broadcast({ t: 'design.changed', convId: conv.id });
-      return { ok: true, doc, svg: studio.logoSvgString(dir) };
+      const variants = studio.logoVariants(dir);
+      const active = body && body.variantId ? variants.find((v) => v.id === body.variantId) : null;
+      return { ok: true, doc, variants, svg: active ? active.svg : studio.logoSvgString(dir) };
     } catch (e) {
       throw new HttpError(400, e.message);
     }
+  });
+  // Re-derive the light/dark/grayscale logo, icon and wordmark family from the
+  // base art. The person can do this after changing the mark; it replaces the
+  // variants, so edits made inside one of them are superseded.
+  add('POST', '/api/design/:id/logo/variants', ({ params }) => {
+    const conv = designConv(params.id);
+    const dir = design.ensureDir(conv.id);
+    const variants = studio.generateLogoVariants(dir);
+    app.broadcast({ t: 'design.changed', convId: conv.id });
+    return { ok: true, variants };
   });
   add('POST', '/api/design/:id/logo/doc/save', async ({ params, body }) => {
     const conv = designConv(params.id);

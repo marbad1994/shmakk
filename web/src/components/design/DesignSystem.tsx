@@ -3,10 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownToLine, ChevronDown, Copy, Loader2, RotateCcw, Save } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { designPath, isConvId } from '@/lib/designApi';
 import { copyText } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
+import { StartDesign } from '@/components/design/StartDesign';
 
 interface TokenColor { name: string; role: string; light: string; dark: string }
 interface TokenType { name: string; size: number; lineHeight: number; weight: number; tracking: string; fonts?: ['display' | 'sans' | 'mono'] }
@@ -109,8 +111,8 @@ export function DesignSystem({ convId, running }: { convId: string | null; runni
   // has custom properties of its own.
   const { data, isLoading } = useQuery({
     queryKey: ['design-tokens', convId],
-    queryFn: () => api.get<TokensResponse>(`/api/design/${convId}/tokens?infer=1`),
-    enabled: !!convId,
+    queryFn: () => api.get<TokensResponse>(designPath(convId, '/tokens?infer=1')),
+    enabled: isConvId(convId),
   });
   useEffect(() => { if (data) { setTokens(data.tokens); setDirty(false); } }, [data]);
 
@@ -129,7 +131,7 @@ export function DesignSystem({ convId, running }: { convId: string | null; runni
   // pages. Import and update are the two directions of the back and forth.
   const importTokens = useMutation({
     mutationFn: async () => {
-      const inferred = await api.get<{ tokens: Tokens }>(`/api/design/${convId}/tokens?infer=1`);
+      const inferred = await api.get<{ tokens: Tokens }>(designPath(convId, '/tokens?infer=1'));
       return inferred.tokens;
     },
     onSuccess: (tokens) => {
@@ -144,8 +146,8 @@ export function DesignSystem({ convId, running }: { convId: string | null; runni
   const apply = useMutation({
     mutationFn: async () => {
       if (!tokens) throw new Error('nothing to update');
-      await api.put<TokensResponse>(`/api/design/${convId}/tokens`, { tokens });
-      await api.post(`/api/design/${convId}/tokens/update`);
+      await api.put<TokensResponse>(designPath(convId, '/tokens'), { tokens });
+      await api.post(designPath(convId, '/tokens/update'));
     },
     onSuccess: () => {
       setDirty(false);
@@ -156,7 +158,7 @@ export function DesignSystem({ convId, running }: { convId: string | null; runni
     onError: (e: Error) => toast.error(e.message),
   });
 
-  if (!convId) return <div className="grid h-full place-items-center bg-sunken p-8 text-center text-dim">Open a design chat first.</div>;
+  if (!isConvId(convId)) return <StartDesign what="The design system" />;
 
   // Group by role; a system with many one-off roles would make a messy sheet,
   // so fall back to a single palette in that case.

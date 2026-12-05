@@ -2186,7 +2186,7 @@ test('webui design: pages can be renamed and deleted in place', () => withTempHo
 }));
 
 {
-  const { normalizeDoc, applyOps, toSvg } = require('../src/webui/logo-doc');
+  const { normalizeDoc, applyOps, toSvg, generateVariants } = require('../src/webui/logo-doc');
 
   test('logo-doc: reorder changes z-order, hidden items are not drawn, lock persists', () => {
     const doc = normalizeDoc({
@@ -2213,6 +2213,54 @@ test('webui design: pages can be renamed and deleted in place', () => withTempHo
     const svg = toSvg(edited);
     assert.strictEqual((svg.match(/#ff0000/g) || []).length, 0); // the hidden fill is not painted
     assert.strictEqual((svg.match(/#00ff00/g) || []).length, 1);
+  });
+
+  test('logo-doc: variants give light, dark and grayscale logo, icon and wordmark', () => {
+    const base = normalizeDoc({
+      width: 200, height: 200,
+      items: [
+        { id: 'aaaaaa1', type: 'rect', x: 40, y: 40, w: 80, h: 80, fill: '#f2683c' },
+        { id: 'aaaaaa2', type: 'text', text: 'Acme', x: 40, y: 170, size: 40, fill: '#111111' },
+      ],
+    });
+    // writeDoc derives the family the first time a shape lands; mirror that here.
+    const doc = normalizeDoc({ ...base, variants: generateVariants(base) });
+    assert.deepStrictEqual(doc.variants.map((v) => `${v.kind}:${v.theme}`), [
+      'logo:light', 'icon:light', 'wordmark:light',
+      'logo:dark', 'icon:dark', 'wordmark:dark',
+      'logo:grayscale', 'icon:grayscale', 'wordmark:grayscale',
+    ]);
+
+    // The icon crops to the mark, square, on a dark bed for the dark colourway.
+    const iconDark = doc.variants.find((v) => v.kind === 'icon' && v.theme === 'dark');
+    assert.strictEqual(iconDark.width, iconDark.height);
+    assert.strictEqual(iconDark.background, '#0b0b0c');
+    assert.ok(iconDark.items.every((it) => it.type !== 'text'));
+    assert.strictEqual(iconDark.items[0].fill, '#f2683c'); // the accent survives a theme swap
+
+    // The wordmark keeps type only, and dark ink turns light.
+    const wordDark = doc.variants.find((v) => v.kind === 'wordmark' && v.theme === 'dark');
+    assert.ok(wordDark.items.every((it) => it.type === 'text'));
+    assert.strictEqual(wordDark.items[0].fill, '#f4f4f5');
+
+    const wordGray = doc.variants.find((v) => v.kind === 'wordmark' && v.theme === 'grayscale');
+    for (const it of wordGray.items) {
+      const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(it.fill || '');
+      assert.ok(m && m[1] === m[2] && m[2] === m[3], `grayscale fill stays neutral: ${it.fill}`);
+    }
+
+    // Editing one variant leaves the base and its siblings alone.
+    const { doc: edited } = applyOps(doc, [{ op: 'update', id: iconDark.items[0].id, patch: { fill: '#00ff00' } }], iconDark.id);
+    assert.strictEqual(edited.variants.find((v) => v.id === iconDark.id).items[0].fill, '#00ff00');
+    assert.strictEqual(edited.items[0].fill, '#f2683c');
+    assert.strictEqual(edited.variants.find((v) => v.kind === 'logo' && v.theme === 'light').items[0].fill, '#f2683c');
+    assert.throws(() => applyOps(doc, [], 'nope'), /variant/i);
+    assert.match(toSvg(doc, iconDark.id), new RegExp(`viewBox="0 0 ${iconDark.width} ${iconDark.height}"`));
+
+    // No type means no wordmark, but the mark and icon remain.
+    const markOnly = generateVariants(normalizeDoc({ items: [{ type: 'rect', x: 10, y: 10, w: 20, h: 20, fill: '#f2683c' }] }));
+    assert.deepStrictEqual(markOnly.map((v) => v.kind), ['logo', 'icon', 'logo', 'icon', 'logo', 'icon']);
+    assert.deepStrictEqual(generateVariants(normalizeDoc({ items: [] })), []);
   });
 }
 

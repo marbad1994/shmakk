@@ -3,11 +3,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ExternalLink, Globe, Loader2, LogIn, RefreshCw, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { DESIGN_SESSIONS_PATH, designPagesPath, designSessionPath, designPath, isConvId } from '@/lib/designApi';
 import { relTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Field, Input } from '@/components/ui/input';
 import { Empty, Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
+import { useApp } from '@/store/app';
 
 interface PageSummary { file: string; url: string; title: string; at: number; shot: string | null; captured: boolean }
 interface PagesResponse { convId: string; title: string; base: string; pages: PageSummary[] }
@@ -39,12 +41,12 @@ export function CapturesView({ convId }: { convId: string | null }) {
 
   const pagesQuery = useQuery({
     queryKey: ['design-pages', convId],
-    queryFn: () => api.get<PagesResponse>(`/api/design/${convId}/pages`),
-    enabled: !!convId,
+    queryFn: () => api.get<PagesResponse>(designPagesPath(convId)),
+    enabled: isConvId(convId),
   });
   const sessionsQuery = useQuery({
     queryKey: ['design-sessions'],
-    queryFn: () => api.get<{ sessions: CaptureSession[] }>('/api/design-sessions'),
+    queryFn: () => api.get<{ sessions: CaptureSession[] }>(DESIGN_SESSIONS_PATH),
   });
   const pages = pagesQuery.data?.pages ?? [];
   const base = pagesQuery.data?.base ?? '';
@@ -54,16 +56,20 @@ export function CapturesView({ convId }: { convId: string | null }) {
   const signedIn = (host: string) => sessions.some((s) => s.host === host);
   const designHost = hostOf(pages.find((p) => p.captured)?.url || '');
 
+  // A capture does not need a design to exist first: without a conversation the
+  // server starts one named after the page and hands back its id, which is what
+  // the studio then switches to.
   const capture = useMutation({
-    mutationFn: (address: string) => api.post<{ file: string; title: string }>('/api/design-capture', {
+    mutationFn: (address: string) => api.post<{ convId: string; created: boolean; file: string; title: string }>('/api/design-capture', {
       url: address,
-      convId,
+      convId: isConvId(convId) ? convId : undefined,
     }),
-    onSuccess: (r) => {
+    onSuccess: async (r) => {
       setError(null);
       setUrl('');
-      void qc.invalidateQueries({ queryKey: ['design-pages', convId] });
-      toast.success(`Added ${r.file}`);
+      toast.success(`${r.created ? 'Started a design with' : 'Added'} ${r.file}`);
+      if (r.convId !== convId) await useApp.getState().openConv(r.convId);
+      else void qc.invalidateQueries({ queryKey: ['design-pages', convId] });
     },
     onError: (e: Error) => setError(e.message),
   });
@@ -80,19 +86,19 @@ export function CapturesView({ convId }: { convId: string | null }) {
 
   const rename = useMutation({
     mutationFn: ({ file, name: next }: { file: string; name: string }) =>
-      api.patch<{ ok: boolean; file: string }>(`/api/design/${convId}/page`, { file, name: next }),
+      api.patch<{ ok: boolean; file: string }>(designPath(convId, '/page'), { file, name: next }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['design-pages', convId] }); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const delPage = useMutation({
-    mutationFn: (file: string) => api.del<{ ok: boolean }>(`/api/design/${convId}/page?file=${encodeURIComponent(file)}`),
+    mutationFn: (file: string) => api.del<{ ok: boolean }>(`${designPath(convId, '/page')}?file=${encodeURIComponent(file)}`),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['design-pages', convId] }); toast.success('Deleted'); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const forget = useMutation({
-    mutationFn: (host: string) => api.del(`/api/design-sessions/${encodeURIComponent(host)}`),
+    mutationFn: (host: string) => api.del(designSessionPath(host)),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['design-sessions'] }); toast.success('Cookies deleted'); },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -117,10 +123,7 @@ export function CapturesView({ convId }: { convId: string | null }) {
   };
   const cancel = () => setEditing(null);
 
-  if (!convId) {
-    return <div className="grid h-full place-items-center bg-sunken p-8 text-center text-dim">Open a design chat first.</div>;
-  }
-
+  const ready = isConvId(convId);
   const host = hostOf(url.trim() ? (/^[a-z][a-z0-9+.-]*:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`) : '');
 
   return (
@@ -129,7 +132,7 @@ export function CapturesView({ convId }: { convId: string | null }) {
         <Globe className="size-4 shrink-0 text-accent" />
         <span className="text-[13px] font-medium text-fg">Pages</span>
         <span className="min-w-0 truncate text-[12.5px] text-faint">
-          {pages.length ? `${pages.length} page${pages.length === 1 ? '' : 's'} in ${title || 'this design'}` : 'Nothing here yet'}
+          {!ready ? 'Capture a page to start a design' : pages.length ? `${pages.length} page${pages.length === 1 ? '' : 's'} in ${title || 'this design'}` : 'Nothing here yet'}
         </span>
         {(pagesQuery.isFetching || sessionsQuery.isFetching) ? <Spinner className="size-3" /> : null}
         <div className="ml-auto">
@@ -177,7 +180,13 @@ export function CapturesView({ convId }: { convId: string | null }) {
       {error ? <p className="m-0 shrink-0 bg-danger/10 px-3 py-2 text-[13px] text-danger" role="alert">{error}</p> : null}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {pagesQuery.isPending ? (
+        {!ready ? (
+          <div className="mx-auto max-w-xl pt-10">
+            <Empty icon={<Globe />} title="Nothing captured yet">
+              Paste an address above and capture it. The page starts a design here, with its markup, styles and a thumbnail.
+            </Empty>
+          </div>
+        ) : pagesQuery.isPending ? (
           <div className="grid place-content-center justify-items-center gap-3 py-16 text-center text-dim">
             <Spinner className="size-5" />
             <span className="text-[13px]">Loading pages…</span>

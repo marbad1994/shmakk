@@ -123,6 +123,7 @@ interface AppState {
   moveConv(id: string, projectId: string | null): Promise<void>;
   openConv(id: string): Promise<void>;
   newChat(opts?: { mode?: Mode; projectId?: string | null }): void;
+  ensureSession(mode?: Mode): Promise<string>;
   send(text: string, mode: 'ask' | 'shell', attachments?: AttachmentRef[], effort?: EffortLevel | null): Promise<void>;
   stop(): void;
   answer(askId: string, value: boolean): void;
@@ -545,22 +546,32 @@ export const useApp = create<AppState>((set, get) => {
       syncHash();
     },
 
+    // A studio pane (logo, design system) needs a session to own its files, but
+    // the person may still be on a fresh draft. This starts one on demand and
+    // hands back its id; when a session is already open it is a no-op.
+    async ensureSession(mode = get().mode) {
+      const current = get().activeId;
+      if (current) return current;
+      if (mode !== get().mode) { localStorage.setItem('shmakk.mode', mode); set({ mode }); }
+      const snap = await api.post<ConvSnapshot>('/api/conversations', { mode, projectId: get().pendingProjectId });
+      set((s) => {
+        // The draft became a real session: its inspector setup comes along.
+        const draft = s.rightMap[rightScope(null)];
+        const rightMap = draft ? { ...s.rightMap, [snap.id]: draft } : s.rightMap;
+        if (rightMap !== s.rightMap) persistRight(rightMap);
+        return { activeId: snap.id, pendingProjectId: null, items: { ...s.items, [snap.id]: [] }, convs: upsertMeta(s.convs, snap), rightMap };
+      });
+      if (snap.projectId) { void get().refreshProjects(); void queryClient.invalidateQueries({ queryKey: ['project'] }); }
+      syncHash();
+      return snap.id;
+    },
+
     async send(text, mode, attachments, effort) {
       let id = get().activeId;
       let node = id ? get().nodeOf(id) : 'local';
       if (!id) {
-        const snap = await api.post<ConvSnapshot>('/api/conversations', { mode: get().mode, projectId: get().pendingProjectId });
-        id = snap.id;
+        id = await get().ensureSession(get().mode);
         node = 'local';
-        set((s) => {
-          // The draft became a real session: its inspector setup comes along.
-          const draft = s.rightMap[rightScope(null)];
-          const rightMap = draft ? { ...s.rightMap, [snap.id]: draft } : s.rightMap;
-          if (rightMap !== s.rightMap) persistRight(rightMap);
-          return { activeId: id, pendingProjectId: null, items: { ...s.items, [snap.id]: [] }, convs: upsertMeta(s.convs, snap), rightMap };
-        });
-        if (snap.projectId) { void get().refreshProjects(); void queryClient.invalidateQueries({ queryKey: ['project'] }); }
-        syncHash();
       }
       if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
       // Design chats carry the studio view along, so the agent knows which page

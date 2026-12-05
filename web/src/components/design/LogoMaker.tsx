@@ -1,16 +1,18 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ChevronDown, Circle, Copy, Download, Eye, EyeOff, Image as ImageIcon, ImagePlus,
-  Layers, Lock, LockOpen, Minus, MousePointer2, Save, Square, Trash2, Type, X, ZoomIn, ZoomOut,
+  ArrowLeft, ChevronDown, Circle, Copy, Download, Eye, EyeOff, Image as ImageIcon, ImagePlus,
+  Layers, LayoutGrid, Lock, LockOpen, Minus, MousePointer2, Save, Sparkles, Square, Trash2, Type, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { designLogoDocPath, designLogoDocSavePath, designLogoVariantsPath, isConvId } from '@/lib/designApi';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { Tip } from '@/components/ui/tooltip';
 import { useApp } from '@/store/app';
+import { StartDesign } from '@/components/design/StartDesign';
 
 // ── the document, mirrored from the server (src/webui/logo-doc.js) ─────────
 
@@ -55,10 +57,26 @@ interface LogoDoc {
   items: LogoItem[];
 }
 
+type LogoTheme = 'light' | 'dark' | 'grayscale';
+type LogoKind = 'logo' | 'icon' | 'wordmark';
+
+interface LogoVariant {
+  id: string;
+  name: string;
+  kind: LogoKind;
+  theme: LogoTheme;
+  width: number;
+  height: number;
+  background: string | null;
+  items: LogoItem[];
+  svg: string;
+}
+
 interface LogoDocData {
   base: string;
   doc: LogoDoc;
   svg: string;
+  variants: LogoVariant[];
   assets: { path: string; size: number; mimeType: string }[];
 }
 
@@ -357,24 +375,50 @@ export function LogoMaker({ convId }: { convId: string | null }) {
   const [layerDragId, setLayerDragId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [view, setView] = useState<'canvas' | 'variants'>('canvas');
+  // null means the base canvas; a variant id edits that variation in place.
+  const [activeVariantId, setActiveVariantId] = useState<string | null>(null);
 
   const { data } = useQuery({
     queryKey: ['design-logo-doc', convId, tick],
-    queryFn: () => api.get<LogoDocData>(`/api/design/${convId}/logo/doc`),
-    enabled: !!convId,
+    queryFn: () => api.get<LogoDocData>(designLogoDocPath(convId)),
+    enabled: isConvId(convId),
     placeholderData: (prev) => prev,
   });
 
-  const doc = data?.doc ?? null;
+  const rootDoc = data?.doc ?? null;
+  const variants = useMemo(() => data?.variants ?? [], [data]);
+  const activeVariant = activeVariantId ? variants.find((v) => v.id === activeVariantId) ?? null : null;
+  // A regenerate replaces every variant id; drop back to the base canvas then.
+  useEffect(() => {
+    if (activeVariantId && data && !variants.some((v) => v.id === activeVariantId)) setActiveVariantId(null);
+  }, [activeVariantId, data, variants]);
+  // The canvas always edits one thing: the base document, or one variant.
+  const doc: LogoDoc | null = activeVariant
+    ? { ...(rootDoc as LogoDoc), width: activeVariant.width, height: activeVariant.height, background: activeVariant.background, items: activeVariant.items }
+    : rootDoc;
   const base = data?.base ?? '';
 
   const mutateOps = useMutation({
-    mutationFn: (ops: unknown[]) => api.put(`/api/design/${convId}/logo/doc`, { ops }),
+    mutationFn: (v: { ops: unknown[]; variantId: string | null }) => api.put(designLogoDocPath(convId), v),
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const saveBrand = useMutation({
-    mutationFn: () => api.post<{ dir: string; files: string[]; warnings: string[] }>(`/api/design/${convId}/logo/doc/save`, { name: brandName.trim() || 'logo' }),
+  const queryClient = useQueryClient();
+
+  // Re-derive the whole family from the base art. A broadcast refresh follows,
+  // but invalidating here makes the gallery flip even without a live socket.
+  const regenerate = useMutation({
+    mutationFn: () => api.post<{ ok: boolean; variants: LogoVariant[] }>(designLogoVariantsPath(convId), {}),
+    onSuccess: () => {
+      setActiveVariantId(null);
+      toast.success('Variants regenerated from the base logo');
+    },
+    onError: (e: Error) => toast.error(e.message),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: ['design-logo-doc', convId] }),
+  });
+
+  const saveBrand = useMutation({    mutationFn: () => api.post<{ dir: string; files: string[]; warnings: string[] }>(designLogoDocSavePath(convId), { name: brandName.trim() || 'logo' }),
     onSuccess: (r) => {
       toast.success(`Saved ${r.files.length} files to ${r.dir}`);
       if (r.warnings.length) toast.warning(r.warnings[0]);
@@ -410,10 +454,10 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     if (JSON.stringify(form) === JSON.stringify(selectedItem)) return;
     const t = setTimeout(() => {
       const { id: _id, type: _type, ...patch } = form;
-      mutateOps.mutate([{ op: 'update', id: form.id, patch }]);
+      mutateOps.mutate({ ops: [{ op: 'update', id: form.id, patch }], variantId: activeVariantId });
     }, 400);
     return () => clearTimeout(t);
-  }, [form, selectedItem]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [form, selectedItem, activeVariantId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toCanvas = (e: { clientX: number; clientY: number }) => {
     const rect = svgRef.current?.getBoundingClientRect();
@@ -424,7 +468,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     };
   };
 
-  const commit = (ops: unknown[]) => mutateOps.mutate(ops);
+  const commit = (ops: unknown[]) => mutateOps.mutate({ ops, variantId: activeVariantId });
   const updateItem = (id: string, patch: Record<string, unknown>) => commit([{ op: 'update', id, patch }]);
 
   const onMove = (e: PointerEvent) => {
@@ -600,15 +644,20 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     setSelectedId(id);
   }
 
-  const exportSvg = () => data && download(data.svg, `${brandName.trim() || 'logo'}.svg`, 'image/svg+xml');
+  // Exports follow the canvas in view: base logo, or the variant being edited.
+  const currentSvg = activeVariant?.svg ?? data?.svg ?? '';
+  const exportName = `${brandName.trim() || 'logo'}${activeVariant ? `-${activeVariant.theme}` : ''}`;
+  const exportSvg = () => {
+    if (currentSvg) download(currentSvg, `${exportName}.svg`, 'image/svg+xml');
+  };
   const exportPng = async () => {
-    if (!data || !doc) return;
-    try { download(await rasterize(data.svg, doc.width * exportScale, doc.height * exportScale), `${brandName.trim() || 'logo'}.png`, 'image/png'); }
+    if (!doc || !currentSvg) return;
+    try { download(await rasterize(currentSvg, doc.width * exportScale, doc.height * exportScale), `${exportName}.png`, 'image/png'); }
     catch (e) { toast.error((e as Error).message); }
   };
   const exportIco = async () => {
-    if (!data) return;
-    try { download(pngToIco(await rasterize(data.svg, 256, 256), 256), 'favicon.ico', 'image/x-icon'); }
+    if (!currentSvg) return;
+    try { download(pngToIco(await rasterize(currentSvg, 256, 256), 256), 'favicon.ico', 'image/x-icon'); }
     catch (e) { toast.error((e as Error).message); }
   };
   const exportSelection = async () => {
@@ -665,8 +714,8 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [selectedId, doc]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!convId) {
-    return <div className="flex h-full items-center justify-center p-6 text-sm text-dim">Open a design conversation to draw a logo.</div>;
+  if (!isConvId(convId)) {
+    return <StartDesign what="The logo maker" />;
   }
 
   const ordered = doc ? [...doc.items].map((it, i) => ({ it, i })).reverse() : [];
@@ -678,6 +727,39 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     <div className="flex h-full min-h-0 flex-col bg-panel">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-1 border-b border-line px-2 py-1.5">
+        <div className="flex items-center gap-0.5 rounded-[10px] border border-line-strong p-0.5">
+          <button
+            type="button"
+            aria-pressed={view === 'canvas'}
+            onClick={() => setView('canvas')}
+            className={cn('flex h-7 items-center gap-1 rounded-lg px-2 text-[12px]', view === 'canvas' ? 'bg-accent/15 text-accent' : 'text-dim hover:text-fg')}
+          >
+            <MousePointer2 className="size-3.5" /> Canvas
+          </button>
+          <button
+            type="button"
+            aria-pressed={view === 'variants'}
+            onClick={() => setView('variants')}
+            className={cn('flex h-7 items-center gap-1 rounded-lg px-2 text-[12px]', view === 'variants' ? 'bg-accent/15 text-accent' : 'text-dim hover:text-fg')}
+          >
+            <LayoutGrid className="size-3.5" /> Variants <span className="tabular-nums text-faint">{variants.length}</span>
+          </button>
+        </div>
+        {activeVariant ? (
+          <div className="flex min-w-0 items-center gap-1 rounded-lg bg-accent/15 px-2 py-1 text-[12px] text-accent">
+            <span className="truncate">{activeVariant.name}</span>
+            <button
+              type="button"
+              aria-label="Back to the base logo"
+              onClick={() => { setActiveVariantId(null); setSelectedId(null); }}
+              className="shrink-0 rounded p-0.5 hover:bg-hover"
+            >
+              <ArrowLeft className="size-3.5" />
+            </button>
+          </div>
+        ) : null}
+        <span className="mx-1 h-5 w-px bg-line" />
+        {view === 'canvas' ? (<>
         {TOOLS.map((t) => {
           const Icon = t.icon;
           return (
@@ -725,10 +807,20 @@ export function LogoMaker({ convId }: { convId: string | null }) {
         <Tip label="Zoom in"><button type="button" aria-label="Zoom in" onClick={() => setZoom((z) => clamp(z * 1.25, 0.05, 8))} className="grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg"><ZoomIn className="size-4" /></button></Tip>
         <Tip label="Fit to window"><button type="button" aria-label="Fit" onClick={() => { const el = scrollRef.current; if (el && doc) { const pad = 56; setZoom(clamp(Math.min((el.clientWidth - pad * 2) / doc.width, (el.clientHeight - pad * 2) / doc.height), 0.05, 8)); } }} className="grid h-8 place-items-center rounded-lg px-2 text-xs text-dim hover:bg-hover hover:text-fg">Fit</button></Tip>
         <span className="mx-1 h-5 w-px bg-line" />
-        <Button size="sm" variant="primary" onClick={() => saveBrand.mutate()} disabled={!doc || saveBrand.isPending}><Save className="size-3.5" /> Save kit</Button>
+        </>) : null}
+        <Button className="ml-auto" size="sm" variant="primary" onClick={() => saveBrand.mutate()} disabled={!doc || saveBrand.isPending}><Save className="size-3.5" /> Save kit</Button>
       </div>
 
-      {/* Layers + canvas + inspector */}
+      {view === 'variants' ? (
+        <VariantsGallery
+          variants={variants}
+          activeVariantId={activeVariantId}
+          busy={regenerate.isPending}
+          canRegenerate={!!rootDoc && rootDoc.items.length > 0}
+          onEdit={(id) => { setActiveVariantId(id); setSelectedId(null); setView('canvas'); }}
+          onRegenerate={() => regenerate.mutate()}
+        />
+      ) : (
       <div className="flex min-h-0 flex-1">
         {showLayers ? (
           <aside aria-label="Layers" className="flex w-56 shrink-0 flex-col border-r border-line">
@@ -1038,6 +1130,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
           <p className="text-xs leading-relaxed text-faint">The agent can also edit this logo through chat. Ask it to draw, refine or generate a mark and the result lands on this canvas.</p>
         </aside>
       </div>
+      )}
 
       {/* Status bar */}
       <div className="flex items-center gap-3 border-t border-line px-3 py-1 text-[11px] tabular-nums text-faint">
@@ -1132,6 +1225,100 @@ function ColorRow({ label, value, onChange }: { label: string; value: string | n
           className="h-7 w-20 rounded border border-line-strong bg-sunken px-1.5 text-[11px] tabular-nums text-fg outline-none"
         />
         <button type="button" onClick={() => onChange(null)} className={cn('rounded px-1 py-0.5 text-[10px]', value === null ? 'bg-accent/15 text-accent' : 'text-dim hover:text-fg')}>none</button>
+      </div>
+    </div>
+  );
+}
+
+// ── variants gallery ───────────────────────────────────────────────────────
+
+const LOGO_KINDS: { kind: LogoKind; label: string; blurb: string }[] = [
+  { kind: 'logo', label: 'Logo', blurb: 'Mark and name together' },
+  { kind: 'icon', label: 'Icon', blurb: 'The mark alone, square' },
+  { kind: 'wordmark', label: 'Wordmark', blurb: 'The name alone' },
+];
+
+const LOGO_THEMES: { theme: LogoTheme; label: string }[] = [
+  { theme: 'light', label: 'Light' },
+  { theme: 'dark', label: 'Dark' },
+  { theme: 'grayscale', label: 'Grayscale' },
+];
+
+const THEME_TILE: Record<LogoTheme, string> = {
+  light: 'bg-white',
+  dark: 'bg-[#0b0b0c]',
+  grayscale: 'bg-[linear-gradient(45deg,#f4f4f5_25%,transparent_25%,transparent_75%,#f4f4f5_75%),linear-gradient(45deg,#f4f4f5_25%,#ffffff_25%,#ffffff_75%,#f4f4f5_75%)] [background-size:16px_16px] [background-position:0_0,8px_8px]',
+};
+
+function VariantsGallery({
+  variants,
+  activeVariantId,
+  busy,
+  canRegenerate,
+  onEdit,
+  onRegenerate,
+}: {
+  variants: LogoVariant[];
+  activeVariantId: string | null;
+  busy: boolean;
+  canRegenerate: boolean;
+  onEdit: (id: string) => void;
+  onRegenerate: () => void;
+}) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="mx-auto flex max-w-4xl flex-col gap-6">
+        <header className="flex flex-wrap items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-[13.5px] font-medium text-fg">Variants</h3>
+            <p className="mt-0.5 max-w-xl text-[12.5px] leading-relaxed text-dim">
+              Light, dark and grayscale versions of the logo, the icon and the wordmark, derived from the base canvas. Pick one to edit it in place; the kit saves all nine.
+            </p>
+          </div>
+          <Button size="sm" onClick={onRegenerate} disabled={busy || !canRegenerate}>
+            <Sparkles className="size-3.5" /> {busy ? 'Generating…' : variants.length ? 'Regenerate' : 'Generate variants'}
+          </Button>
+        </header>
+
+        {variants.length === 0 ? (
+          <div className="grid place-items-center rounded-xl border border-dashed border-line-strong px-6 py-12 text-center">
+            <LayoutGrid className="size-6 text-faint" />
+            <p className="mt-3 max-w-sm text-[13px] text-dim">
+              Draw a mark on the canvas first, then generate the family: nine files, ready for light and dark UI.
+            </p>
+            {!canRegenerate ? <p className="mt-1 text-[12px] text-faint">The canvas is empty.</p> : null}
+          </div>
+        ) : LOGO_KINDS.map(({ kind, label, blurb }) => {
+          const group = variants.filter((v) => v.kind === kind);
+          if (!group.length) return null;
+          return (
+            <section key={kind} className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-baseline gap-2">
+                <h4 className="text-[12.5px] font-medium text-fg">{label}</h4>
+                <span className="text-[11.5px] text-faint">{blurb}</span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {LOGO_THEMES.map(({ theme, label: themeLabel }) => {
+                  const v = group.find((x) => x.theme === theme);
+                  if (!v) return null;
+                  const active = v.id === activeVariantId;
+                  return (
+                    <figure key={v.id} className={cn('m-0 overflow-hidden rounded-xl border bg-panel', active ? 'border-[var(--accent)]' : 'border-line')}>
+                      <div className={cn('grid aspect-[4/3] place-items-center overflow-hidden p-4', THEME_TILE[theme])}>
+                        <img src={svgUrl(v.svg)} alt={`${v.name} preview`} className="max-h-full max-w-full object-contain" />
+                      </div>
+                      <figcaption className="flex items-center gap-1.5 border-t border-line px-2.5 py-1.5">
+                        <span className="min-w-0 flex-1 truncate text-[12.5px] text-fg">{themeLabel}</span>
+                        <span className="shrink-0 text-[11px] tabular-nums text-faint">{v.width}×{v.height}</span>
+                        <Button size="sm" variant={active ? 'primary' : 'ghost'} onClick={() => onEdit(v.id)}>{active ? 'Editing' : 'Edit'}</Button>
+                      </figcaption>
+                    </figure>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
       </div>
     </div>
   );

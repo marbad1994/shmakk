@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, FileDown, Frame, Palette, Save } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { designPath, designPathRoot, isConvId } from '@/lib/designApi';
 import { useApp } from '@/store/app';
 import { useDesign } from '@/store/design';
 import { Button } from '@/components/ui/button';
@@ -40,8 +41,8 @@ export function DesignMenu({ convId }: { convId: string | null }) {
 
   const { data } = useQuery({
     queryKey: ['design-files', convId],
-    queryFn: () => api.get<DesignFiles>(`/api/design/${convId}`),
-    enabled: !!convId,
+    queryFn: () => api.get<DesignFiles>(designPathRoot(convId)),
+    enabled: isConvId(convId),
     staleTime: 5_000,
   });
 
@@ -65,12 +66,12 @@ export function DesignMenu({ convId }: { convId: string | null }) {
   });
 
   const exportTokens = useMutation({
-    mutationFn: (target: 'figma' | 'canva') => api.post<{ url: string; name: string }>(`/api/design/${convId}/export`, { target }),
+    mutationFn: (target: 'figma' | 'canva') => api.post<{ url: string; name: string }>(designPath(convId, '/export'), { target }),
     onSuccess: (r) => void api.download(r.url, r.name).catch((e: Error) => toast.error(e.message)),
     onError: (e: Error) => toast.error(e.message),
   });
 
-  if (!convId) return null;
+  if (!isConvId(convId)) return null;
 
   return (
     <DropdownMenu>
