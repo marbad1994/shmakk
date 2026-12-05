@@ -45,6 +45,7 @@
     "check": "node -e \"require('./src/agent'); require('./src/orchestrator'); require('./src/webui/server'); console.log('check-ok')\"",
     "test-vision": "node test/vision-e2e.js",
     "test-browser-live": "node test/browser-live-e2e.js",
+    "test-inspector": "node test/inspector-e2e.js",
     "mock-llm": "node test/mock-llm.js",
     "global:setup": "node src/global-setup.js",
     "global:link": "npm link && npm run global:setup",

@@ -88,12 +88,29 @@ const INSPECTOR_JS = `(function () {
 
   function hideOutline() { if (outline) outline.style.display = 'none'; }
 
+  // A ref is data-shmakk-id: the same r7 the agent's canvas ops use. It is
+  // minted once per element, seeded from what the file already carries, so the
+  // panel, the agent and a later session all address a node the same way.
   function uid(el) {
-    if (!el.__shmakkId) el.__shmakkId = 'el' + (++_uid);
-    return el.__shmakkId;
+    var have = el.getAttribute && el.getAttribute('data-shmakk-id');
+    if (have && /^r\\d+$/.test(have)) return have;
+    if (!_uid) {
+      var all = document.querySelectorAll('[data-shmakk-id]');
+      for (var i = 0; i < all.length; i++) {
+        var m = /^r(\\d+)$/.exec(all[i].getAttribute('data-shmakk-id') || '');
+        if (m && +m[1] > _uid) _uid = +m[1];
+      }
+    }
+    var ref = 'r' + (++_uid);
+    el.setAttribute('data-shmakk-id', ref);
+    return ref;
   }
 
   function byId(id) {
+    if (!id) return null;
+    var el = document.querySelector('[data-shmakk-id="' + String(id).replace(/"/g, '') + '"]');
+    if (el) return el;
+    // older uids (el3) can still arrive from a parent that has not reloaded
     var all = document.querySelectorAll('*');
     for (var i = 0; i < all.length; i++) if (all[i].__shmakkId === id) return all[i];
     return null;
@@ -169,6 +186,29 @@ const INSPECTOR_JS = `(function () {
     }
   }
 
+  // Layers are the DOM, nothing invented: tag, a text sample on leaves, and
+  // children. Capped so a deep page cannot flood the parent with a message.
+  var TREE_MAX = 600;
+  var treeCount = 0;
+  function node(el, depth) {
+    var kids = [];
+    if (depth < 24 && treeCount < TREE_MAX) {
+      for (var i = 0; i < el.children.length; i++) {
+        var c = el.children[i];
+        if (c.hasAttribute('data-shmakk-inspector') || c.hasAttribute('data-shmakk-guide')) continue;
+        if (treeCount >= TREE_MAX) break;
+        treeCount++;
+        kids.push(node(c, depth + 1));
+      }
+    }
+    var text = kids.length ? '' : (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 44);
+    return { ref: uid(el), tag: el.tagName.toLowerCase(), text: text, children: kids };
+  }
+  function tree() {
+    treeCount = 0;
+    return node(document.body || document.documentElement, 0);
+  }
+
   function serialize() {
     var clone = document.documentElement.cloneNode(true);
     var remove = clone.querySelectorAll('[data-shmakk-inspector],[data-shmakk-guide]');
@@ -177,7 +217,8 @@ const INSPECTOR_JS = `(function () {
     }
     var dragging = clone.querySelectorAll('[data-shmakk-dragging]');
     for (var j = 0; j < dragging.length; j++) dragging[j].removeAttribute('data-shmakk-dragging');
-    return '<!DOCTYPE html>' + clone.outerHTML;
+    var dt = document.doctype ? '<!DOCTYPE ' + document.doctype.name + '>' : '<!DOCTYPE html>';
+    return dt + clone.outerHTML;
   }
 
   // Keyboard nudges arrive in bursts; one save after the burst is enough.
@@ -491,6 +532,27 @@ const INSPECTOR_JS = `(function () {
       if (msg.styles && typeof msg.styles === 'object') applyStyles(el, msg.styles);
       select(el);
       post({ type: 'updated', ok: true, id: uid(el), html: serialize() });
+      return;
+    }
+    if (msg.type === 'tree') { post({ type: 'tree', nodes: tree() }); return; }
+    if (msg.type === 'select') {
+      var wanted = byId(msg.ref);
+      if (!wanted) { post({ type: 'cleared' }); return; }
+      if (wanted.scrollIntoView) wanted.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      select(wanted);
+      return;
+    }
+    if (msg.type === 'move') {
+      var from = byId(msg.ref);
+      var to = byId(msg.target);
+      if (!from || !to) { post({ type: 'moved', ok: false, error: 'element gone' }); return; }
+      if (from === document.body || from === document.documentElement) { post({ type: 'moved', ok: false, error: 'cannot move the page root' }); return; }
+      if (from === to || from.contains(to)) { post({ type: 'moved', ok: false, error: 'cannot move an element into itself' }); return; }
+      var where = msg.where === 'before' || msg.where === 'after' ? msg.where : 'last';
+      if (where === 'last') to.appendChild(from);
+      else to.insertAdjacentElement(where === 'before' ? 'beforebegin' : 'afterend', from);
+      select(from);
+      post({ type: 'moved', ok: true, ref: uid(from), html: serialize() });
       return;
     }
     if (msg.type === 'remove') {

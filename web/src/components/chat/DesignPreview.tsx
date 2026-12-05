@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Code2, Copy, ExternalLink, FileCode, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Smartphone, Tablet } from 'lucide-react';
+import { ChevronDown, Code2, Copy, ExternalLink, FileCode, Layers, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Smartphone, Tablet } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { designFilePath, designPath, designPathRoot, isConvId } from '@/lib/designApi';
@@ -15,6 +15,7 @@ import { Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ElementEditor, type Selection, type SelectedDetail } from './ElementEditor';
+import { LayerPanel, type LayerNode, type LayerWhere } from './LayerPanel';
 
 interface DesignData {
   base: string; dir: string;
@@ -52,13 +53,15 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const [zoom, setZoom] = useState(1);
   const [editMode, setEditMode] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [tree, setTree] = useState<LayerNode | null>(null);
+  const [showLayers, setShowLayers] = useState(true);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const slot = useHeaderSlot();
   const layout = useDesign((s) => s.layout);
   const setLayout = useDesign((s) => s.setLayout);
 
-  useEffect(() => { setFile(null); setVersion(null); setShowCode(false); setEditMode(false); setSelection(null); }, [convId]);
+  useEffect(() => { setFile(null); setVersion(null); setShowCode(false); setEditMode(false); setSelection(null); setTree(null); }, [convId]);
   const pages = useMemo(() => {
     if (!data) return [];
     if (version === null) return data.files.filter((f) => f.previewable).map((f) => f.path);
@@ -88,6 +91,17 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
     frameRef.current?.contentWindow?.postMessage({ source: 'shmakk-inspector', ...msg }, '*');
   }, []);
 
+  // The layers panel is a view of the iframe's DOM, never a copy of it, so it
+  // asks for the tree again after anything that can change the markup.
+  const treeTimer = useRef<number | null>(null);
+  const askTree = useCallback(() => {
+    if (treeTimer.current) window.clearTimeout(treeTimer.current);
+    treeTimer.current = window.setTimeout(() => {
+      treeTimer.current = null;
+      frameRef.current?.contentWindow?.postMessage({ source: 'shmakk-inspector', type: 'tree' }, '*');
+    }, 120);
+  }, []);
+
   // Refs so the message listener (bound once) always sees the latest values.
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -98,8 +112,21 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
     const onMessage = (e: MessageEvent) => {
       const frame = frameRef.current;
       if (!frame || e.source !== frame.contentWindow) return;
-      const d = e.data as { source?: string; type?: string; id?: string; detail?: SelectedDetail; html?: string };
+      const d = e.data as { source?: string; type?: string; id?: string; detail?: SelectedDetail; html?: string; nodes?: LayerNode };
       if (!d || d.source !== 'shmakk-inspector') return;
+      if (d.type === 'tree' && d.nodes) {
+        setTree(d.nodes);
+        return;
+      }
+      if (d.type === 'ready' || d.type === 'mode') {
+        askTree();
+        return;
+      }
+      if (d.type === 'moved') {
+        if (typeof d.html === 'string') { const p = currentRef.current; if (p) saveRef.current({ path: p, content: d.html }); }
+        askTree();
+        return;
+      }
       if (d.type === 'selected' && d.id) {
         setSelection({ id: d.id, detail: d.detail ?? { tag: '', selector: '', text: '', hasChildren: false, styles: {}, computed: {} } });
       } else if (d.type === 'cleared') {
@@ -107,18 +134,20 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
       } else if (d.type === 'updated' && typeof d.html === 'string') {
         const p = currentRef.current;
         if (p) saveRef.current({ path: p, content: d.html });
+        askTree();
       } else if (d.type === 'removed') {
         setSelection(null);
         if (typeof d.html === 'string') { const p = currentRef.current; if (p) saveRef.current({ path: p, content: d.html }); }
+        askTree();
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [askTree]);
 
   // A reload (design.changed tick, file switch, or edit toggle) invalidates any
   // selected element, so drop the selection.
-  useEffect(() => { setSelection(null); }, [current, tick]);
+  useEffect(() => { setSelection(null); setTree(null); }, [current, tick]);
 
   // Ctrl/Cmd + wheel zooms the canvas. React attaches wheel handlers passively,
   // so the listener has to go on the element directly to stop the page scroll.
@@ -138,6 +167,9 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
     setSelection(null);
     postFrame({ type: 'clear' });
   }, [postFrame]);
+
+  const selectRef = useCallback((ref: string) => postFrame({ type: 'select', ref }), [postFrame]);
+  const moveLayer = useCallback((ref: string, target: string, where: LayerWhere) => postFrame({ type: 'move', ref, target, where }), [postFrame]);
 
   const toggleEdit = useCallback(() => {
     const next = !editMode;
@@ -204,6 +236,7 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         </div>
       )}
 
+      {editMode ? <Tip label={showLayers ? 'Hide layers' : 'Show layers'}><Button variant="ghost" size="icon-sm" aria-label="Layers" aria-pressed={showLayers} onClick={() => { setShowLayers((v) => !v); askTree(); }} className={showLayers ? 'bg-accent/10 text-accent' : undefined}><Layers /></Button></Tip> : null}
       <Tip label={version !== null ? 'Edit the current design only' : editMode ? 'Done editing' : 'Edit on canvas'}><Button variant="ghost" size="icon-sm" aria-label="Edit on canvas" aria-pressed={editMode} disabled={version !== null} onClick={toggleEdit} className={editMode ? 'bg-accent/10 text-accent' : undefined}><MousePointerClick /></Button></Tip>
       {editMode ? (
         <DropdownMenu>
@@ -237,25 +270,30 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         </div>
       ) : null}
 
-      <div ref={canvasRef} className="relative min-h-0 flex-1 overflow-auto">
-        {showCode ? (
-          <div className="relative h-full">
-            <Button size="sm" className="absolute right-3 top-3 z-10" onClick={async () => { if (code.data && await copyText(code.data.content)) toast('Copied'); }}><Copy />Copy</Button>
-            {code.data ? (
-              <CodeView code={code.data.content} lang={langFromPath(current)} className="h-full p-4" />
-            ) : (
-              <p className="m-0 p-4 text-[13px] text-faint">Loading…</p>
-            )}
-          </div>
-        ) : (
-          <div className={cn('mx-auto h-full transition-[width] duration-200', WIDTH[device] && 'py-4')} style={{ width: WIDTH[device] ? `min(${WIDTH[device]}px, 100%)` : '100%' }}>
-            {/* Opaque-origin sandbox: the design can run scripts but cannot reach the app. */}
-            <iframe ref={frameRef} key={frameSrc ?? ''} title={`Preview of ${current}`} src={frameSrc ?? undefined} sandbox="allow-scripts allow-forms allow-modals allow-popups"
-              onLoad={() => { if (editMode) { postFrame({ type: 'enable' }); postFrame({ type: 'layout', mode: layout }); } }}
-              style={zoom === 1 ? undefined : { zoom }}
-              className={cn('size-full border-0 bg-white', WIDTH[device] && 'rounded-xl shadow-pop ring-1 ring-line')} />
-          </div>
-        )}
+      <div className="flex min-h-0 flex-1">
+        {editMode && showLayers && !showCode ? (
+          <LayerPanel nodes={tree} selected={selection?.id ?? null} onSelect={selectRef} onMove={moveLayer} onClose={() => setShowLayers(false)} />
+        ) : null}
+        <div ref={canvasRef} className="relative min-h-0 flex-1 overflow-auto">
+          {showCode ? (
+            <div className="relative h-full">
+              <Button size="sm" className="absolute right-3 top-3 z-10" onClick={async () => { if (code.data && await copyText(code.data.content)) toast('Copied'); }}><Copy />Copy</Button>
+              {code.data ? (
+                <CodeView code={code.data.content} lang={langFromPath(current)} className="h-full p-4" />
+              ) : (
+                <p className="m-0 p-4 text-[13px] text-faint">Loading…</p>
+              )}
+            </div>
+          ) : (
+            <div className={cn('mx-auto h-full transition-[width] duration-200', WIDTH[device] && 'py-4')} style={{ width: WIDTH[device] ? `min(${WIDTH[device]}px, 100%)` : '100%' }}>
+              {/* Opaque-origin sandbox: the design can run scripts but cannot reach the app. */}
+              <iframe ref={frameRef} key={frameSrc ?? ''} title={`Preview of ${current}`} src={frameSrc ?? undefined} sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                onLoad={() => { if (editMode) { postFrame({ type: 'enable' }); postFrame({ type: 'layout', mode: layout }); } }}
+                style={zoom === 1 ? undefined : { zoom }}
+                className={cn('size-full border-0 bg-white', WIDTH[device] && 'rounded-xl shadow-pop ring-1 ring-line')} />
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Overlay lives outside the scrolling canvas so the editor does not drift
