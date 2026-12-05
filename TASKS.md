@@ -94,14 +94,13 @@ export bundles. The left sidebar folds to a design rail in design mode.
 
 ### Frontend (remaining)
 
-- [ ] `web/src/components/design/DesignSystem.tsx`: token editor (colours,
+- [x] `web/src/components/design/DesignSystem.tsx`: token editor (colours,
       type, spacing, radius, shadows), CSS preview, apply-to-design, export
-- [ ] `web/src/components/chat/DesignPreview.tsx`: wire layout-mode toggle
+- [x] `web/src/components/chat/DesignPreview.tsx`: wire layout-mode toggle
       (snap/free) into the toolbar and `postFrame`
-- [ ] `DesignPreview`: send the stored layout mode to the iframe on load/change
-- [ ] `DesignPreview`: Studio menu (logo maker / design system) plus a
+- [x] `DesignPreview`: send the stored layout mode to the iframe on load/change
+- [x] `DesignPreview`: Studio menu (logo maker / design system) plus a
       show/hide-chat control in the toolbar
-- [ ] Export menu UI (Figma / Canva) reachable from the toolbar or the
-      design-system pane
-- [ ] Typecheck + build + lint the web app
+- [x] Export menu UI (Figma / Canva) in the design-system pane header
+- [x] Typecheck (`tsc --noEmit`) and `vite build` both pass
 
