@@ -7,10 +7,14 @@
 // versions and export all see the same thing. Nothing here is a runtime
 // overlay that the agent's edits would leave behind.
 //
-// Two rules keep it trustworthy:
-// - Ops address elements by ref from the last read (or a CSS selector). The
-//   page stays open between calls, so refs survive a conversation turn, but a
-//   file changed outside this module reloads the page and invalidates them.
+// Three rules keep it trustworthy:
+// - Ops address elements by ref, and a ref is the element's own id: the first
+//   time an element is read or touched it gets data-shmakk-id="r7" written into
+//   the HTML. So a ref survives a page reload, a conversation turn and a
+//   restart, which is what makes the layer tree addressable across sessions.
+//   Only an element that is gone makes its ref invalid.
+// - An element moved for geometry gets data-shmakk-placed, which stays in the
+//   DOM and never reaches the file: it records what back_to_flow may undo.
 // - A batch is all or nothing. The document HTML is captured before the first
 //   op and restored if one fails, so a half applied move never reaches disk.
 
@@ -32,8 +36,8 @@ let closeTimer = null;
 // State (refs) lives on window so it survives between calls.
 function ENGINE(ops, opt) {
   const KEY = '__shmakkCanvas';
-  const S = window[KEY] || (window[KEY] = { refs: {}, n: 0, marks: {} });
-  const out = { applied: [], errors: [], touched: [] };
+  const S = window[KEY] || (window[KEY] = { refs: {}, seq: 0 });
+  const out = { applied: [], errors: [], touched: [], stamped: 0 };
   const startHTML = document.documentElement.outerHTML;
 
   function num(v) {
@@ -49,9 +53,14 @@ function ENGINE(ops, opt) {
     const key = String(target || '').trim();
     if (!key) return null;
     if (isRef(key)) {
-      const el = S.refs[key];
-      if (el && el.isConnected) return el;
-      const err = new Error(`ref ${key} is stale: the page changed, call read again`);
+      const cached = S.refs[key];
+      if (cached && cached.isConnected && cached.getAttribute('data-shmakk-id') === key) return cached;
+      const el = document.querySelector(`[data-shmakk-id="${key}"]`);
+      if (el) {
+        S.refs[key] = el;
+        return el;
+      }
+      const err = new Error(`no element with ref ${key}: it was removed, or the file was restored to a version without it`);
       err.stale = true;
       throw err;
     }
@@ -100,10 +109,41 @@ function ENGINE(ops, opt) {
     const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
     return text.slice(0, 80);
   }
+  // Ids come from a per page counter, seeded from the ids already in the file,
+  // so a stamp is deterministic and short, and a re-read never renumbers.
+  function nextId() {
+    if (!S.seq) {
+      let max = 0;
+      for (const el of document.querySelectorAll('[data-shmakk-id]')) {
+        const m = /^r(\d+)$/.exec(el.getAttribute('data-shmakk-id') || '');
+        if (m && Number(m[1]) > max) max = Number(m[1]);
+      }
+      S.seq = max;
+    }
+    return `r${++S.seq}`;
+  }
+  // Two elements with one id would make every later op a coin flip, so the
+  // second one loses its id and gets a fresh one the next time it is looked at.
+  function dedupeIds() {
+    const seen = new Set();
+    for (const el of document.querySelectorAll('[data-shmakk-id]')) {
+      const v = el.getAttribute('data-shmakk-id');
+      if (seen.has(v)) {
+        if (S.refs[v] === el) delete S.refs[v];
+        el.removeAttribute('data-shmakk-id');
+      } else seen.add(v);
+    }
+  }
   function refFor(el) {
-    for (const [ref, node] of Object.entries(S.refs)) if (node === el) return ref;
-    const ref = `r${++S.n}`;
+    const existing = el.getAttribute && el.getAttribute('data-shmakk-id');
+    if (existing && isRef(existing)) {
+      S.refs[existing] = el;
+      return existing;
+    }
+    const ref = nextId();
+    el.setAttribute('data-shmakk-id', ref);
     S.refs[ref] = el;
+    out.stamped++;
     return ref;
   }
   // Geometry: an element is moved with position:relative (or absolute/fixed if
@@ -114,7 +154,6 @@ function ENGINE(ops, opt) {
     const pos = getComputedStyle(el).position;
     if (pos === 'static') el.style.position = 'relative';
     el.setAttribute('data-shmakk-placed', '1');
-    S.marks[cssPath(el)] = true;
   }
   function shift(el, dx, dy) {
     if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return;
@@ -160,9 +199,10 @@ function ENGINE(ops, opt) {
     const fresh = document.importNode(doc.documentElement, true);
     document.documentElement.replaceWith(fresh);
     S.refs = {};
-    S.marks = {};
+    S.seq = 0;
   }
   function serialize() {
+    dedupeIds();
     const dt = document.doctype ? `<!DOCTYPE ${document.doctype.name}>\n` : '<!DOCTYPE html>\n';
     // The placement marker is bookkeeping for back_to_flow, not part of the
     // design: it lives in the DOM only, never in the file. Losing it on a
@@ -275,7 +315,6 @@ function ENGINE(ops, opt) {
             else if (edge === 'vcenter') shift(el, 0, Math.round(a.y + a.h / 2 - (b.y + b.h / 2)));
             else if (edge === 'bottom') shift(el, 0, Math.round(a.y + a.h - (b.y + b.h)));
             else throw new Error(`unknown edge ${edge}`);
-            S.marks[cssPath(el)] = true;
           }
         } else if (kind === 'distribute') {
           const axis = String(op.axis || 'y').toLowerCase();
@@ -323,7 +362,9 @@ function ENGINE(ops, opt) {
       } else if (kind === 'copy') {
         const src = need(op.ref);
         const clone = src.cloneNode(true);
-        clone.removeAttribute('data-shmakk-placed');
+        // A copy is a new element: it must not answer to the original's ref.
+        clone.removeAttribute('data-shmakk-id');
+        for (const inner of clone.querySelectorAll('[data-shmakk-id]')) inner.removeAttribute('data-shmakk-id');
         if (op.target) insert(clone, op.target, String(op.where || 'after').toLowerCase());
         else if (src.parentElement) src.parentElement.insertBefore(clone, src.nextSibling);
         else throw new Error('element has no parent');
@@ -342,6 +383,7 @@ function ENGINE(ops, opt) {
       restore(startHTML);
       out.applied = out.applied.filter((a) => a.op === 'read' || a.op === 'inspect');
       out.touched = [];
+      out.stamped = 0;
       break;
     }
   }
@@ -463,8 +505,15 @@ async function apply(root, args) {
   const failed = result.errors && result.errors.length ? result.errors[0] : null;
   if (failed) return { error: `${failed.op || 'op'} failed: ${failed.error}`, file: picked.rel, unchanged: true };
 
-  if (result.changed) {
-    fs.writeFileSync(picked.file, result.html);
+  // Fresh ids are written even when no op changed the layout: without them in
+  // the file the refs would die on the next reload, which is the whole point
+  // of stamping. The doctype line keeps whatever the file already had, so a
+  // stamp is the only difference a diff sees.
+  if (result.changed || result.stamped) {
+    const dt = (before.match(/^\s*<!doctype[^>]*>/i) || [])[0];
+    let html = result.html;
+    if (dt) html = html.replace(/^\s*<!doctype[^>]*>/i, dt);
+    fs.writeFileSync(picked.file, html);
     const s = sessions.get(picked.file);
     if (s) s.mtime = fs.statSync(picked.file).mtimeMs;
   }
@@ -474,8 +523,9 @@ async function apply(root, args) {
     applied: result.applied.map((a) => (a.op === 'read' ? { op: a.op, root: a.root } : a)),
     changed: !!result.changed,
   };
+  if (result.stamped) payload.ids = result.stamped;
   if (result.tree) payload.tree = result.tree;
-  if (!result.changed) payload.unchanged = true;
+  if (!result.changed && !result.stamped) payload.unchanged = true;
 
   // A screenshot is what lets the model see its own work, so it rides along
   // whenever the call was about looking (a read/inspect) rather than a batch.

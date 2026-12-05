@@ -377,7 +377,7 @@ const TOOLS = [
   }},
   { type: 'function', function: {
     name: 'design_canvas',
-    description: 'Edit the page on the design canvas the way the person does with a mouse: select, move, resize, restyle, align, reorder, duplicate, delete. Start with {"ops":[{"op":"read"}]}: it returns the element tree with refs (r1, r2, ...), page boxes and text, plus a screenshot of the page. Address elements by ref (or a CSS selector). Changes are written into the HTML file itself, so the live preview, versions and export all update. Refs hold while the file does not change; after an external edit call read again. Coordinates are page pixels from the top left of the document.',
+    description: 'Edit the page on the design canvas the way the person does with a mouse: select, move, resize, restyle, align, reorder, duplicate, delete. Start with {"ops":[{"op":"read"}]}: it returns the element tree with refs (r1, r2, ...), page boxes and text, plus a screenshot of the page. Address elements by ref (or a CSS selector). A ref is the id of that element, written into the HTML as data-shmakk-id, so the same ref keeps working after a reload, a later turn or a restart; only a removed element makes one invalid. Changes are written into the HTML file itself, so the live preview, versions and export all update. Coordinates are page pixels from the top left of the document.',
     parameters: {
       type: 'object',
       required: ['ops'],

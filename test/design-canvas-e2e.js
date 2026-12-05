@@ -55,7 +55,10 @@ const refOf = (tree, pred) => {
     assert.ok(!r1.error, r1.error);
     assert.ok(r1.tree && r1.tree.ref, 'read returns a tree with a root ref');
     assert.ok(Array.isArray(r1.images) && r1.images[0].data.length > 100, 'read returns a screenshot');
-    assert.strictEqual(r1.changed, false, 'read alone does not touch the file');
+    assert.strictEqual(r1.changed, false, 'read does not change any layout');
+    // ...but it does stamp ids, which is what makes a ref outlive the document
+    assert.ok(r1.ids > 0, 'read stamps ids');
+    assert.match(read(file), /data-shmakk-id="r\d+"/, 'ids land in the file');
     const title = refOf(r1.tree, (n) => n.id === 'title');
     const a = refOf(r1.tree, (n) => n.id === 'a');
     const b = refOf(r1.tree, (n) => n.id === 'b');
@@ -118,16 +121,34 @@ const refOf = (tree, pred) => {
     assert.strictEqual(read(file), before, 'failed batch writes nothing');
     ok('atomic batch', r7.error);
 
-    // an external edit invalidates refs instead of guessing
+    // an external edit reloads the page; the ref still points at the h1, which
+    // is the whole reason a ref is an id in the file and not a slot in memory
     fs.writeFileSync(file, before.replace('<h1', '<p>inserted</p><h1'));
-    const r8 = await run([{ op: 'text', ref: title, value: 'stale' }]);
-    assert.ok(r8.error && /read again|no element|stale/i.test(r8.error), `expected a stale ref error, got ${r8.error}`);
-    ok('stale ref', r8.error);
+    const r8 = await run([{ op: 'text', ref: title, value: 'after reload' }]);
+    assert.ok(!r8.error, r8.error);
+    assert.match(read(file), /after reload/, 'the ref survived a reload');
+    ok('ref across a reload');
+
+    // a duplicated element is a new element and must not answer to the old ref
+    const r9 = await run([{ op: 'copy', ref: title }]);
+    assert.ok(!r9.error, r9.error);
+    assert.notStrictEqual(r9.applied[0].ref, r9.applied[0].from, 'the copy gets its own ref');
+    const ids = [...read(file).matchAll(/data-shmakk-id="([^"]+)"/g)].map((m) => m[1]);
+    assert.strictEqual(new Set(ids).size, ids.length, 'ids stay unique in the file');
+    ok('copy', `${r9.applied[0].from} to ${r9.applied[0].ref}`);
+
+    // the one case a ref cannot survive: the element is gone
+    const bNow = refOf((await run([{ op: 'read', depth: 2 }])).tree, (n) => n.id === 'b');
+    const r10 = await run([{ op: 'remove', ref: bNow }]);
+    assert.ok(!r10.error, r10.error);
+    const r11 = await run([{ op: 'text', ref: bNow, value: 'ghost' }]);
+    assert.ok(r11.error && /no element with ref/i.test(r11.error), `expected a gone ref, got ${r11.error}`);
+    ok('removed ref', r11.error);
 
     // remove refuses to delete the page itself
-    const r9 = await run([{ op: 'remove', ref: 'body' }]);
-    assert.ok(r9.error, 'refuses to remove body');
-    ok('guarded remove', r9.error);
+    const r12 = await run([{ op: 'remove', ref: 'body' }]);
+    assert.ok(r12.error, 'refuses to remove body');
+    ok('guarded remove', r12.error);
 
     console.log(`design-canvas: ${results.length} checks passed`);
   } catch (e) {
