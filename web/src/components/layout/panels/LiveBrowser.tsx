@@ -3,6 +3,7 @@ import { ArrowUpRight, Monitor, RefreshCw, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
+import { MOD, cdpKeyFor, cdpKeyUp, modifierMask } from '@/lib/keyboard';
 
 interface FrameMsg {
   t: 'frame';
@@ -22,10 +23,6 @@ type Msg = FrameMsg | StateMsg | UrlMsg | { t: 'pong' };
  * control the same page instead of two divergent copies.
  */
 
-// CDP `Input.dispatchKeyEvent` modifier bitmask values (Alt=1, Ctrl=2,
-// Meta=4, Shift=8).
-const MOD = { ALT: 1, CTRL: 2, META: 4, SHIFT: 8 } as const;
-
 // Explicit allowlist of modifier shortcuts forwarded to the shared page.
 // Only these combos cross the bridge; any other modifier combo is left alone
 // so the surrounding browser/UI keeps its own accelerators (Ctrl+T, Ctrl+W,
@@ -36,10 +33,6 @@ const KEY_FORWARD_MAP: Record<string, { key: string; code: string }> = {
   [`${MOD.META}:KeyR`]: { key: 'r', code: 'KeyR' },
   [`${MOD.META | MOD.SHIFT}:KeyR`]: { key: 'r', code: 'KeyR' },
 };
-
-function modifierMask(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
-  return (e.altKey ? MOD.ALT : 0) | (e.ctrlKey ? MOD.CTRL : 0) | (e.metaKey ? MOD.META : 0) | (e.shiftKey ? MOD.SHIFT : 0);
-}
 
 function isEditableTarget(el: EventTarget | null): boolean {
   if (!el || !('isContentEditable' in el)) return false;
@@ -113,6 +106,8 @@ export function LiveBrowser() {
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLImageElement>) => {
+    // Clicking the frame is also how the person picks the page to type into.
+    imgRef.current?.focus();
     const p = normPoint(e);
     if (!p) return;
     send({ t: 'input', event: { type: 'mouse', x: p.x, y: p.y, button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left' } });
@@ -133,20 +128,40 @@ export function LiveBrowser() {
     // Explicitly mapped shortcut: forward a rawKeyDown + keyUp pair so the
     // shared page's own accelerator (e.g. Ctrl+R reload) actually fires.
     if (mapped) {
-      if (e.repeat) return;
       e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
       forwardKey(mapped.key, mapped.code, 'rawKeyDown', modifiers);
       forwardKey(mapped.key, mapped.code, 'keyUp', modifiers);
       return;
     }
 
-    // Any other modifier combo is a browser/UI shortcut — keep it guarded.
-    if (modifiers !== 0) return;
+    // Everything else the page can use: characters (including the ones a shift
+    // or AltGr produces, like @ and Å) and the keys that act on the caret.
+    const stroke = cdpKeyFor({
+      key: e.key,
+      code: e.code,
+      altKey: e.altKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      shiftKey: e.shiftKey,
+      altGraph: e.getModifierState?.('AltGraph'),
+    });
+    if (!stroke) return;
 
-    // Minimal parity: forward unmodified printable keys only.
-    if (!e.key || e.key.length > 1) return; // navigation keys need more mapping
-    forwardKey(e.key, `Key${e.key.toUpperCase()}`, 'keyDown', 0, e.key);
-    forwardKey(e.key, `Key${e.key.toUpperCase()}`, 'keyUp', 0, e.key);
+    e.preventDefault();
+    e.stopPropagation();
+    send({ t: 'input', event: { type: 'key', ...stroke, autoRepeat: e.repeat || undefined } });
+    send({ t: 'input', event: { type: 'key', ...cdpKeyUp(stroke) } });
+  };
+
+  // A password pasted into the shared page is the usual way through a sign-in.
+  const onPaste = (e: React.ClipboardEvent<HTMLImageElement>) => {
+    const text = e.clipboardData.getData('text');
+    if (!text) return;
+    e.preventDefault();
+    e.stopPropagation();
+    send({ t: 'input', event: { type: 'text', text } });
   };
 
   return (
@@ -199,6 +214,7 @@ export function LiveBrowser() {
               onPointerDown={onPointerDown}
               onWheel={onWheel}
               onKeyDown={onKeyDown}
+              onPaste={onPaste}
             />
           </div>
         ) : (

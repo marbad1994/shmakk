@@ -288,11 +288,18 @@ async function input(event) {
       }
       case 'key': {
         const keyType = event.keyType || (event.down === false ? 'keyUp' : 'keyDown');
+        // Chrome needs the virtual key code for keys that act on the caret
+        // (Backspace, Enter, arrows); the character alone does not identify
+        // them. autoRepeat keeps a held key repeating in the page.
         await cdpSession.send('Input.dispatchKeyEvent', {
           type: keyType,
           key: event.key || '',
           code: event.code || '',
           text: event.text || undefined,
+          unmodifiedText: event.text || undefined,
+          windowsVirtualKeyCode: event.windowsVirtualKeyCode || undefined,
+          nativeVirtualKeyCode: event.windowsVirtualKeyCode || undefined,
+          autoRepeat: Boolean(event.autoRepeat),
           modifiers: event.modifiers || 0,
         });
         break;
