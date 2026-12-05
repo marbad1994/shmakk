@@ -7,7 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { makeClientForModel, modelFor, isConfigured, getReasoningOptions, supportsVision, describeImages, userContentWithImages, stripImageBlocks, imageBlocks, normalizeImages, skippedNote } = require('./llm');
+const { makeClientForModel, modelFor, isConfigured, getReasoningOptions, supportsVision, describeImages, userContentWithImages, stripImageBlocks, imageBlocks, normalizeImages, skippedNote, repairToolPairs } = require('./llm');
 const {
   sanitizeAssistantContent,
   isLeakedToolMarkup,
@@ -52,10 +52,14 @@ function contextProfile(mode) {
 }
 
 function trimForContext(history, maxEntries) {
-  if (!Array.isArray(history) || history.length <= maxEntries) return history || [];
-  let cut = history.length - maxEntries;
-  while (cut > 0 && history[cut] && history[cut].role === 'tool') cut--;
-  return history.slice(cut);
+  // Repair on the way in: a history saved by an interrupted round can end with
+  // an assistant tool_calls message that only some calls answered, and the
+  // provider rejects the whole request until it is completed.
+  const repaired = repairToolPairs(Array.isArray(history) ? history : []);
+  if (!Number.isFinite(maxEntries) || repaired.length <= maxEntries) return repaired;
+  let cut = repaired.length - maxEntries;
+  while (cut > 0 && repaired[cut] && repaired[cut].role === 'tool') cut--;
+  return repaired.slice(cut);
 }
 
 function journalPath(root, scope) {
@@ -775,4 +779,5 @@ module.exports = {
   clearTaskJournal,
   shouldUseAutoSubagents,
   summarizeToolResult,
+  _test: { trimForContext },
 };

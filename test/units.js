@@ -388,6 +388,50 @@ const test = (name, fn) => tests.push({ name, fn });
     assert.deepStrictEqual(repaired.map((m) => m.role), ['assistant', 'tool', 'user']);
     assert.strictEqual(repaired[1].tool_call_id, 'x');
   });
+
+  test('llm: a round cut off mid way is completed at the tail', () => {
+    // The shape a stopped run used to save: four calls, one result, nothing after.
+    const { repairToolPairs } = require('../src/llm');
+    const call = (id) => ({ id, type: 'function', function: { name: 'browser', arguments: '{}' } });
+    const history = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [call('a'), call('b'), call('c'), call('d')] },
+      { role: 'tool', tool_call_id: 'a', content: 'ok' },
+    ];
+    const repaired = repairToolPairs(history);
+    assert.deepStrictEqual(repaired.map((m) => m.role), ['user', 'assistant', 'tool', 'tool', 'tool', 'tool']);
+    assert.deepStrictEqual(repaired.slice(2).map((m) => m.tool_call_id), ['a', 'b', 'c', 'd']);
+    assert.deepStrictEqual(repairToolPairs(repaired), repaired, 'repair is idempotent');
+  });
+
+  test('llm: a tool result that answers nothing is dropped', () => {
+    const { repairToolPairs } = require('../src/llm');
+    const history = [
+      { role: 'tool', tool_call_id: 'gone', content: 'stale' },
+      { role: 'user', content: 'hi' },
+    ];
+    assert.deepStrictEqual(repairToolPairs(history).map((m) => m.role), ['user']);
+  });
+
+  test('agent: the history handed to the provider is repaired before trimming', () => {
+    const { _test } = require('../src/agent');
+    const call = (id) => ({ id, type: 'function', function: { name: 'run', arguments: '{}' } });
+    const history = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [call('a'), call('b')] },
+      { role: 'tool', tool_call_id: 'a', content: 'ok' },
+    ];
+    const trimmed = _test.trimForContext(history, 30);
+    assert.deepStrictEqual(trimmed.map((m) => m.role), ['user', 'assistant', 'tool', 'tool']);
+    // A cut never starts on a tool message, so no round loses its parent.
+    const many = [];
+    for (let i = 0; i < 20; i++) {
+      many.push({ role: 'assistant', content: null, tool_calls: [call(`c${i}`)] });
+      many.push({ role: 'tool', tool_call_id: `c${i}`, content: 'ok' });
+    }
+    const cut = _test.trimForContext(many, 5);
+    assert.notStrictEqual(cut[0].role, 'tool');
+  });
 }
 
 // ── agent fallback tools ───────────────────────────────────────────────────

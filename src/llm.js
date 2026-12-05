@@ -148,12 +148,16 @@ function makeOpenAIClient(cfg) {
   });
   const rawCreate = client.chat.completions.create.bind(client.chat.completions);
   client.chat.completions.create = async (params, options = {}) => {
+    // Last line of defence: a transcript where an assistant tool_calls message
+    // is not followed by one tool message per call id is rejected outright, so
+    // every caller (agent, chat, plain chat) gets a repaired copy.
+    const safe = { ...params, messages: repairToolPairs(params && params.messages) };
     try {
-      return await rawCreate(params, options);
+      return await rawCreate(safe, options);
     } catch (e) {
-      if (!hasVisionContent(params?.messages) || !isImageUrlSchemaError(e)) throw e;
+      if (!hasVisionContent(safe.messages) || !isImageUrlSchemaError(e)) throw e;
       process.stderr.write('[shmakk] endpoint rejected image_url blocks; retrying with image metadata as text\n');
-      return rawCreate({ ...params, messages: downgradeVisionMessages(params.messages) }, options);
+      return rawCreate({ ...safe, messages: downgradeVisionMessages(safe.messages) }, options);
     }
   };
   return client;
@@ -547,7 +551,7 @@ function makeCodexCompatClient(cfg) {
     chat: {
       completions: {
         create: async (params, options = {}) => {
-          const { instructions, input } = splitCodexSystem(params.messages || []);
+          const { instructions, input } = splitCodexSystem(repairToolPairs(params.messages || []));
           const tools = params.tool_choice === 'none' ? [] : codexTools(params.tools);
           const body = {
             model: params.model || cfg.model,
@@ -816,7 +820,7 @@ function makeAnthropicCompatClient(cfg) {
     chat: {
       completions: {
         create: async (params, options = {}) => {
-          const { system, messages } = splitAnthropicSystem(params.messages || []);
+          const { system, messages } = splitAnthropicSystem(repairToolPairs(params.messages || []));
           const tools = params.tool_choice === 'none' ? [] : anthropicTools(params.tools);
           const body = {
             model: params.model || cfg.model,
@@ -1286,28 +1290,45 @@ function stripImageBlocks(messages) {
 // Make a transcript legal for OpenAI-compatible providers: every assistant
 // message with tool_calls must be followed immediately by one tool message per
 // call id. Anything that slipped in between (typically a user turn carrying
-// images) is moved behind the whole tool block, and calls with no result get a
-// placeholder so the round is complete. Safe to run on any history, so it also
-// repairs conversations saved by older versions.
+// images) is moved behind the whole tool block, calls with no result get a
+// placeholder, and tool messages that answer nothing are dropped. Safe to run
+// on any history, so it also repairs conversations saved by older versions.
 function repairToolPairs(messages) {
   if (!Array.isArray(messages)) return messages;
   const out = [];
   let i = 0;
   while (i < messages.length) {
     const m = messages[i];
-    const calls = m && m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length
-      ? m.tool_calls.filter((c) => c && c.id)
-      : [];
-    out.push(m);
-    i += 1;
-    if (!calls.length) continue;
-    const pending = new Set(calls.map((c) => c.id));
+    if (!m || m.role === 'tool') {
+      // No open block is waiting for it, so the result answers nothing: an
+      // orphan left by a trimmed or interrupted round. Dropping it is the only
+      // shape the provider accepts.
+      i += 1;
+      continue;
+    }
+    if (m.role !== 'assistant' || !Array.isArray(m.tool_calls) || !m.tool_calls.length) {
+      out.push(m);
+      i += 1;
+      continue;
+    }
+    const calls = m.tool_calls.filter((c) => c && c.function && c.function.name);
+    if (!calls.length) {
+      out.push(m);
+      i += 1;
+      continue;
+    }
+    // A call without an id cannot be answered; keep the message consistent by
+    // dropping it rather than sending an unusable tool_calls entry.
+    const identified = calls.map((c, n) => (c.id ? c : { ...c, id: `call_repaired_${n}` }));
+    out.push(identified.length === m.tool_calls.length ? m : { ...m, tool_calls: identified });
+    const pending = new Set(identified.map((c) => c.id));
     const deferred = [];
+    i += 1;
     while (i < messages.length) {
       const n = messages[i];
       if (!n) { i += 1; continue; }
       if (n.role === 'tool') {
-        if (!pending.has(n.tool_call_id)) break; // result of an older round
+        if (!pending.has(n.tool_call_id)) break;
         out.push(n);
         pending.delete(n.tool_call_id);
         i += 1;
