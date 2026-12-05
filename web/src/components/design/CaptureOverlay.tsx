@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Camera, Globe, Loader2, X } from 'lucide-react';
+import { Camera, Globe, Loader2, MousePointerClick, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { LIVE_CAPTURE_PATH, captureBrowsePath } from '@/lib/designApi';
@@ -19,6 +19,8 @@ interface CaptureResult {
   title: string;
   base: string;
   pages: PageSummary[];
+  /** The same screen was captured before; nothing was written. */
+  unchanged?: boolean;
 }
 interface Shot { file: string; label: string; src: string | null }
 
@@ -45,6 +47,7 @@ export function CaptureOverlay({
   const [host, setHost] = useState('');
   const [shots, setShots] = useState<Shot[]>([]);
   const [target, setTarget] = useState(convId);
+  const [autoCapture, setAutoCapture] = useState(false);
 
   // The address the browser was opened at is what the flow belongs to; later
   // captures land in whichever design the first one made.
@@ -65,17 +68,44 @@ export function CaptureOverlay({
     openSite(url);
   }, [openSite, url]);
 
+  // `auto` is true when the capture came from a click rather than the button,
+  // which only changes how much it says: a flow of ten screens does not need
+  // ten toasts, and a screen that was already captured needs none.
   const capture = useMutation({
-    mutationFn: () => api.post<CaptureResult>(LIVE_CAPTURE_PATH, { live: true, convId: target ?? undefined }),
-    onSuccess: (r) => {
-      const shot = r.pages.find((p) => p.file === r.file);
-      setShots((prev) => [...prev, { file: r.file, label: r.title || r.url, src: shot && shot.shot ? `${r.base}${shot.shot}` : null }]);
+    mutationFn: (_auto: boolean) => api.post<CaptureResult>(LIVE_CAPTURE_PATH, { live: true, convId: target ?? undefined }),
+    onSuccess: (r, auto) => {
       setTarget(r.convId);
-      toast.success(`Captured ${r.file}`);
+      if (r.unchanged) {
+        if (!auto) toast.info('That screen is already captured');
+      } else {
+        const shot = r.pages.find((p) => p.file === r.file);
+        setShots((prev) => [...prev, { file: r.file, label: r.title || r.url, src: shot && shot.shot ? `${r.base}${shot.shot}` : null }]);
+        toast.success(`Captured ${r.file}`);
+      }
       if (r.convId !== convId) void qc.invalidateQueries({ queryKey: ['design-pages', r.convId] });
     },
     onError: (e: Error) => toast.error(e.message),
   });
+
+  // One capture at a time: a click that lands while a capture is running is
+  // already covered by the next one, since it reads the page as it is by then.
+  const pending = useRef(false);
+  const autoRef = useRef(autoCapture);
+  autoRef.current = autoCapture;
+  const hostRef = useRef(host);
+  hostRef.current = host;
+  const { mutate: runCapture } = capture;
+  const takeShot = useCallback((auto: boolean) => {
+    if (pending.current || !hostRef.current) return;
+    pending.current = true;
+    runCapture(auto, { onSettled: () => { pending.current = false; } });
+  }, [runCapture]);
+
+  // The browser says when a click has finished loading, so a capture after a
+  // click is of the screen the click led to, not of the one it started from.
+  const onSettled = useCallback(() => {
+    if (autoRef.current) takeShot(true);
+  }, [takeShot]);
 
   const done = useCallback(() => {
     if (target && target !== convId) void useApp.getState().openConv(target);
@@ -137,17 +167,33 @@ export function CaptureOverlay({
               {open.error instanceof Error ? open.error.message : 'The site could not be opened'}
             </div>
           ) : (
-            <LiveBrowser />
+            <LiveBrowser onSettled={onSettled} />
           )}
         </div>
 
         <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-3 py-2">
-          <Button variant="primary" disabled={busy || !host} onClick={() => capture.mutate()}>
+          <Button variant="primary" disabled={busy || !host} onClick={() => takeShot(false)}>
             {capture.isPending ? <Loader2 className="animate-spin" /> : <Camera />}
             {capture.isPending ? 'Capturing' : 'Capture this screen'}
           </Button>
+          <Tip label="Capture every screen a click leads to, as soon as the page has loaded">
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={autoCapture}
+              className={autoCapture ? 'bg-accent/10 text-accent' : undefined}
+              onClick={() => setAutoCapture((v) => !v)}
+            >
+              <MousePointerClick />
+              Capture on each click
+            </Button>
+          </Tip>
           <span className="text-[12px] text-faint">
-            {shots.length ? 'Open the next screen in the browser, then capture again.' : 'Capture as many screens as the flow has.'}
+            {autoCapture
+              ? 'Click through the flow in the browser; each screen is captured as it loads.'
+              : shots.length
+                ? 'Open the next screen in the browser, then capture again.'
+                : 'Capture as many screens as the flow has.'}
           </span>
 
           {shots.length ? (

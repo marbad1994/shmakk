@@ -14,8 +14,9 @@ interface FrameMsg {
 interface StateMsg { t: 'state'; open: boolean; url: string }
 interface UrlMsg { t: 'url'; url: string }
 interface ModeMsg { t: 'mode'; headful?: boolean; error?: string }
+interface SettledMsg { t: 'settled'; url: string }
 
-type Msg = FrameMsg | StateMsg | UrlMsg | ModeMsg | { t: 'pong' };
+type Msg = FrameMsg | StateMsg | UrlMsg | ModeMsg | SettledMsg | { t: 'pong' };
 
 /**
  * The live shared browser: streams the page the AI's `browser` tool is driving
@@ -41,7 +42,11 @@ function isEditableTarget(el: EventTarget | null): boolean {
   return node.isContentEditable || node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT';
 }
 
-export function LiveBrowser() {
+export function LiveBrowser({ onSettled }: { onSettled?: (url: string) => void } = {}) {
+  // The socket is opened once; the callback belongs to whichever parent renders
+  // the pane, so read it through a ref instead of reconnecting on every change.
+  const settledRef = useRef(onSettled);
+  settledRef.current = onSettled;
   const [url, setUrl] = useState('');
   const [open, setOpen] = useState(false);
   const [frame, setFrame] = useState<string | null>(null);
@@ -74,6 +79,9 @@ export function LiveBrowser() {
           setUrl(msg.url);
         } else if (msg.t === 'mode') {
           setHeadful(!!msg.headful);
+        } else if (msg.t === 'settled') {
+          setUrl(msg.url);
+          settledRef.current?.(msg.url);
         }
       };
       ws.onclose = () => {

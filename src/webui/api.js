@@ -1378,12 +1378,18 @@ function createApi(app) {
   // design named after the page; with one it adds another page to it, which is
   // how a flow gets collected screen by screen.
   add('POST', '/api/design-capture', async ({ body }) => {
-    // `live: true` captures whatever the shared browser is showing. That is the
-    // page the person actually navigated to and signed in on, so its address is
-    // the truth here and the client never has to guess it.
+    const live = Boolean(body && body.live);
+    // `live: true` captures whatever the shared browser is showing, read off the
+    // open page instead of out of the address. A wizard step, an open dialog or
+    // a tab is what the person is looking at, and it is usually not in the
+    // address at all, so re-fetching the URL would only ever give the first
+    // screen. The address is still the truth for the record.
     let url = String((body && body.url) || '').trim();
-    if (!url && body && body.live) {
-      try { url = (await require('../browser').ensurePage()).url(); } catch { url = ''; }
+    let openPage = null;
+    if (live) {
+      try { openPage = await require('../browser').ensurePage(); } catch { openPage = null; }
+      if (!openPage) throw new HttpError(409, 'The browser has no page open yet. Give it an address first.');
+      url = openPage.url();
       if (!url || /^(about|chrome|data):/i.test(url)) {
         throw new HttpError(409, 'The browser has no page open yet. Give it an address first.');
       }
@@ -1396,7 +1402,7 @@ function createApi(app) {
     // not leave an empty design behind.
     let page;
     try {
-      page = await pageCapture.capture(url);
+      page = live ? await pageCapture.captureOpen(openPage) : await pageCapture.capture(url);
     } catch (e) {
       throw new HttpError(e.status || 502, e.message);
     }
@@ -1407,13 +1413,17 @@ function createApi(app) {
       created = true;
     }
     const dir = design.ensureDir(conv.id);
-    const file = pageCapture.save(dir, page);
+    const saved = pageCapture.saveScreen(dir, page, { byContent: live });
+    const file = saved.file;
     try { design.snapshot(dir, `captured ${page.url}`, 'you'); } catch { /* a failed snapshot is not a failed capture */ }
     app.broadcast({ t: 'design.changed', convId: conv.id });
     return {
       convId: conv.id,
       created,
       file,
+      // The screen was captured before: same address, same rendered page. The
+      // file is reported so the client can point at it, and left untouched.
+      unchanged: saved.unchanged,
       url: page.url,
       title: page.title,
       base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`,

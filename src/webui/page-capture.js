@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
+const crypto = require('crypto');
 const dns = require('dns').promises;
 const store = require('./store');
 
@@ -447,30 +448,60 @@ async function snapshot(rawUrl) {
     await page.evaluate(() => window.scrollTo(0, document.body ? document.body.scrollHeight : 0)).catch(() => {});
     await page.waitForTimeout(150);
 
-    const title = ((await page.title()) || '').trim();
-    const finalUrl = page.url();
-    const css = {};
-    for (const href of (await page.evaluate(collectSheets)).slice(0, MAX_SHEETS)) {
-      try { css[href] = await fetchText(href); } catch { /* the link stays, CSP allows https */ }
-    }
-    const html = await page.evaluate(buildSnapshot, { css });
-    if (html.length > MAX_HTML) throw new CaptureError('That page is too large to capture', 413);
-
     // A thumbnail for the overview grid. Screenshot the top of the page, since
     // the scroll above was only there to wake lazy images.
     await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
-    const shot = await page.screenshot({ type: 'png', animations: 'disabled' }).catch(() => null);
-
+    const read = await readPage(page);
     return {
-      url: /^https?:/i.test(finalUrl) ? finalUrl : target.href,
-      title: (title || bareHost(target.hostname)).slice(0, 120),
-      html,
-      shot,
-      at: Date.now(),
+      url: /^https?:/i.test(read.url) ? read.url : target.href,
+      title: (read.title || bareHost(target.hostname)).slice(0, 120),
+      html: read.html,
+      shot: read.shot,
+      at: read.at,
     };
   } finally {
     await browser.close().catch(() => {});
   }
+}
+
+// Read the page exactly as it stands: its DOM with the stylesheets inlined and
+// every remaining URL absolute. Shared by the address capture above and the
+// open-page capture below, so both produce the same kind of page.
+async function readPage(page) {
+  const css = {};
+  for (const href of (await page.evaluate(collectSheets)).slice(0, MAX_SHEETS)) {
+    try { css[href] = await fetchText(href); } catch { /* the link stays, CSP allows https */ }
+  }
+  const html = await page.evaluate(buildSnapshot, { css });
+  if (html.length > MAX_HTML) throw new CaptureError('That page is too large to capture', 413);
+  return {
+    url: page.url(),
+    title: ((await page.title()) || '').trim(),
+    html,
+    shot: await page.screenshot({ type: 'png', animations: 'disabled' }).catch(() => null),
+    at: Date.now(),
+  };
+}
+
+// Capture the page the shared browser is showing, without navigating anywhere.
+// This is the point of the capture overlay: a wizard step, an open dialog or a
+// tab that the address never mentions is the screen the person means, and
+// re-fetching the URL would only ever give the address's first screen.
+async function snapshotOpen(page) {
+  const url = page.url();
+  if (!url || !/^https?:/i.test(url)) {
+    throw new CaptureError('The browser has no page open yet. Give it an address first.', 409);
+  }
+  let host = '';
+  try { host = new URL(url).hostname; } catch { /* keep the empty host */ }
+  const read = await readPage(page);
+  return {
+    url: /^https?:/i.test(read.url) ? read.url : url,
+    title: (read.title || bareHost(host)).slice(0, 120),
+    html: read.html,
+    shot: read.shot,
+    at: read.at,
+  };
 }
 
 // ── design folder ─────────────────────────────────────────────────────────
@@ -518,10 +549,41 @@ function pickName(dir, meta, url) {
   throw new CaptureError('That design already has a lot of pages');
 }
 
+// A flow capture names a file after its address, but two screens of one address
+// (a wizard step, a tab, a dialog) are two pages, so a taken name is stepped
+// over instead of reused. index.html stays first-come-first-served.
+function pickFreshName(dir, meta, url) {
+  const base = slugify(url);
+  const taken = (name) => Object.prototype.hasOwnProperty.call(meta.pages, name) || fs.existsSync(path.join(dir, name));
+  if (!Object.keys(meta.pages).length && !taken('index.html')) return 'index.html';
+  for (let n = 1; n < 200; n += 1) {
+    const name = n === 1 ? `${base}.html` : `${base}-${n}.html`;
+    if (!taken(name)) return name;
+  }
+  throw new CaptureError('That design already has a lot of pages');
+}
+
+const hashOf = (html) => crypto.createHash('sha1').update(String(html)).digest('hex');
+
 function save(dir, page) {
+  return saveScreen(dir, page).file;
+}
+
+// Write a captured screen into the design.
+//
+// `byContent` is how a flow capture identifies a screen: the address is not an
+// identity there, the rendered HTML is. So capturing a screen twice by accident
+// reports it as unchanged rather than piling up copies, and capturing two
+// different screens that share an address makes two pages.
+function saveScreen(dir, page, opts = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const meta = readMeta(dir);
-  const file = pickName(dir, meta, page.url);
+  const hash = hashOf(page.html);
+  if (opts.byContent) {
+    const same = Object.keys(meta.pages).find((name) => meta.pages[name].hash === hash && fs.existsSync(path.join(dir, name)));
+    if (same) return { file: same, unchanged: true };
+  }
+  const file = opts.byContent ? pickFreshName(dir, meta, page.url) : pickName(dir, meta, page.url);
   const note = `<!-- Captured from ${page.url} on ${new Date(page.at).toISOString()} -->\n`;
   fs.writeFileSync(path.join(dir, file), note + page.html);
   // The thumbnail sits next to its page and shares its name, which is how the
@@ -529,9 +591,9 @@ function save(dir, page) {
   const shot = page.shot ? `${file.replace(/\.html?$/i, '')}.png` : null;
   if (shot) fs.writeFileSync(path.join(dir, shot), page.shot);
   const before = meta.pages[file] || {};
-  meta.pages[file] = { url: page.url, title: page.title, at: page.at, shot: shot || before.shot || null };
+  meta.pages[file] = { url: page.url, title: page.title, at: page.at, shot: shot || before.shot || null, hash };
   writeMeta(dir, meta);
-  return file;
+  return { file, unchanged: false };
 }
 
 // Rename a captured page and its thumbnail in place. `name` is the new base
@@ -585,7 +647,7 @@ function list(dir) {
 }
 
 module.exports = {
-  capture: snapshot, save, rename, remove, list, slugify,
+  capture: snapshot, captureOpen: snapshotOpen, save, saveScreen, rename, remove, list, slugify,
   parseTarget, isPrivateAddress, assertPublicHost,
   liveSession, sessions, forgetSession, CaptureError,
 };

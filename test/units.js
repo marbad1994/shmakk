@@ -5005,6 +5005,33 @@ test('webui session-sync: terminal sessions are mirrored, then adopted on send',
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // A flow capture reads the open page, so the address stops being an identity:
+  // a wizard step, a tab or a dialog usually keeps the address it started from.
+  // Every distinct screen has to land as its own page, and pressing capture on a
+  // screen that is already in the design must not pile up a copy of it.
+  test('page-capture: a flow captures each screen once, even on one address', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shmakk-capture-'));
+    try {
+      const screen = (html, at) => capture.saveScreen(dir, {
+        url: 'https://example.com/checkout', title: 'Checkout', at, html,
+      }, { byContent: true });
+      assert.deepStrictEqual(screen('<p>step one</p>', 1700000000000), { file: 'index.html', unchanged: false });
+      // the same screen again: reported, not written
+      assert.deepStrictEqual(screen('<p>step one</p>', 1700000100000), { file: 'index.html', unchanged: true });
+      // the next step on the same address is a different screen, so a new page
+      assert.deepStrictEqual(screen('<p>step two</p>', 1700000200000), { file: 'checkout.html', unchanged: false });
+      assert.deepStrictEqual(screen('<p>step three</p>', 1700000300000), { file: 'checkout-2.html', unchanged: false });
+      // and the address never steals a taken name
+      assert.deepStrictEqual(screen('<p>step four</p>', 1700000400000), { file: 'checkout-3.html', unchanged: false });
+      const { pages } = capture.list(dir);
+      assert.deepStrictEqual(pages.map((p) => p.file), ['index.html', 'checkout.html', 'checkout-2.html', 'checkout-3.html']);
+      // the file the unchanged capture pointed at still holds the first screen
+      assert.match(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), /step one/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }
 
 (async () => {

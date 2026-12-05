@@ -138,6 +138,16 @@ async function show(url) {
 // Resolve the shared page, turning "no provider / launch failed" into a
 // human-readable reason the pane can show instead of hanging.
 async function currentPage() {
+  // The pane can be the first thing that touches the browser: the capture flow
+  // opens a site before the agent has ever driven it. Wire the shared page here
+  // instead of depending on browser.js having called setPageProvider first,
+  // otherwise a fresh session streams nothing until some other tool runs.
+  if (!getPage) {
+    try {
+      const tool = require('../browser');
+      setPageProvider(() => tool.ensurePage());
+    } catch { /* no browser module, so nothing to show */ }
+  }
   if (!getPage) return 'the browser is not wired up yet';
   try {
     const page = await getPage();
@@ -257,6 +267,39 @@ async function inspect(x, y) {
   }
 }
 
+// A click or an Enter can start a route change, open a dialog or submit a form.
+// "Capture on each click" needs a moment when the page has stopped moving, so
+// announce one per quiet window instead of one per event: the pane asks, the
+// browser says when it is worth capturing again.
+const SETTLE_QUIET_MS = 700;
+let settleTimer = null;
+let settleRunning = false;
+
+function noteActivity() {
+  if (!subscribers.size) return;
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = setTimeout(announceSettled, SETTLE_QUIET_MS);
+  if (settleTimer.unref) settleTimer.unref();
+}
+
+async function announceSettled() {
+  settleTimer = null;
+  if (settleRunning) return;
+  settleRunning = true;
+  try {
+    const page = getPage ? await getPage() : null;
+    if (!page) return;
+    // Networkidle is the honest signal for "loaded", but a chatty SPA never
+    // reaches it, so it is a bound on waiting and not a condition.
+    await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+    const url = page.url();
+    if (!url || !/^https?:/i.test(url)) return;
+    sendToAll({ t: 'settled', url, ts: Date.now() });
+  } catch { /* a page that closed mid-wait announces nothing */ } finally {
+    settleRunning = false;
+  }
+}
+
 // Inject a user event (from the pane) into the shared page via CDP.
 async function input(event) {
   const page = getPage ? await getPage() : null;
@@ -275,6 +318,7 @@ async function input(event) {
         await cdpSession.send('Input.dispatchMouseEvent', {
           type: 'mouseReleased', x, y, button, clickCount: 1,
         });
+        noteActivity();
         break;
       }
       case 'wheel': {
@@ -302,6 +346,8 @@ async function input(event) {
           autoRepeat: Boolean(event.autoRepeat),
           modifiers: event.modifiers || 0,
         });
+        // Enter moves the page on (a submit, a confirm), so it settles too.
+        if (keyType !== 'keyUp' && /^(Enter|NumpadEnter)$/i.test(String(event.key || ''))) noteActivity();
         break;
       }
       case 'text': {
