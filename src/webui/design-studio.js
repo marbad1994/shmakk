@@ -15,6 +15,8 @@ const path = require('path');
 const crypto = require('crypto');
 const AdmZip = require('adm-zip');
 const { makeClientForModel } = require('../llm');
+const { getModelRegistry } = require('../endpoints');
+const imageProviders = require('./image-providers');
 
 let sharp = null;
 try { sharp = require('sharp'); } catch { sharp = null; }
@@ -395,26 +397,122 @@ async function generateLogos({ prompt, brand, style, count = 4 }) {
   return { variants, model };
 }
 
-// A raster logo or illustration from the image model, dropped straight into
-// the design folder so the preview can show it.
-async function generateImage({ dir, prompt, size = '1024x1024', name }) {
-  const apiKey = process.env.SHMAKK_OPENAI_API_KEY;
-  if (!apiKey) throw new Error('image generation needs SHMAKK_OPENAI_API_KEY');
-  const body = JSON.stringify({ model: 'dall-e-3', prompt: String(prompt).slice(0, 3800), n: 1, size, quality: 'standard', response_format: 'b64_json' });
-  const res = await fetch('https://api.openai.com/v1/images/generations', {
-    method: 'POST',
-    headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-    body,
+// ── image generation ───────────────────────────────────────────────────────
+// Settings > Image generation picks a provider from image-providers.js (with
+// that provider's own key). Two older paths still resolve, so existing installs
+// keep working: a named entry in endpoints.json (`image.endpoint`) and the
+// env-only OpenAI key.
+
+function imageSettings() {
+  try { return require('./store').loadSettings().image || {}; } catch { return {}; }
+}
+
+function imageTarget() {
+  const cfg = imageSettings();
+  const configured = imageProviders.resolve(cfg);
+  if (configured) return configured;
+  const named = String(cfg.endpoint || '').trim();
+  if (named) {
+    const entry = (getModelRegistry().models || {})[named];
+    if (entry && entry.base_url) {
+      return {
+        provider: 'endpoint',
+        kind: 'openai',
+        label: `endpoints.json: ${named}`,
+        baseUrl: String(entry.base_url).replace(/\/+$/, ''),
+        apiKey: entry.api_key || process.env.SHMAKK_API_KEY || '',
+        model: String(cfg.model || entry.model || 'gpt-image-1').trim(),
+        size: String(cfg.size || '1024x1024'),
+        quality: String(cfg.quality || 'standard'),
+      };
+    }
+  }
+  const key = process.env.SHMAKK_OPENAI_API_KEY;
+  if (key) {
+    return {
+      provider: 'openai',
+      kind: 'openai',
+      label: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: key,
+      model: String(cfg.model || 'dall-e-3'),
+      size: String(cfg.size || '1024x1024'),
+      quality: String(cfg.quality || 'standard'),
+    };
+  }
+  return null;
+}
+
+// What the studio and the tool describe themselves as, for the settings screen.
+function imageStatus() {
+  const target = imageTarget();
+  if (!target) {
+    return {
+      configured: false,
+      hint: 'Pick an image provider in Settings > Image generation, or set SHMAKK_OPENAI_API_KEY',
+    };
+  }
+  return {
+    configured: true,
+    provider: target.provider,
+    model: target.model,
+    baseUrl: target.baseUrl,
+    url: imageProviders.url(target),
+  };
+}
+
+async function generateImage({ dir, prompt, size, name }) {
+  const target = imageTarget();
+  if (!target) throw new Error('image generation needs a provider in Settings > Image generation');
+  const want = String(size || target.size || '1024x1024');
+  const { bytes, revisedPrompt } = await imageProviders.render(target, {
+    prompt: String(prompt).slice(0, 3800),
+    size: want,
   });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`image API ${res.status}: ${(json.error && json.error.message) || 'failed'}`);
-  const b64 = json?.data?.[0]?.b64_json;
-  if (!b64) throw new Error('no image data returned');
   const rel = `art/${slug(name || `image-${Date.now()}`)}.png`;
   const abs = path.join(dir, rel);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, Buffer.from(b64, 'base64'));
-  return { path: rel, revisedPrompt: json?.data?.[0]?.revised_prompt || prompt };
+  fs.writeFileSync(abs, bytes);
+  return { path: rel, model: target.model, revisedPrompt: revisedPrompt || prompt };
+}
+
+// ── uploaded assets ────────────────────────────────────────────────────────
+// The person drops images in by hand (a logo they already have, a photo to
+// trace, a texture). They land in art/ so pages can reference them and the
+// logo canvas can place them, and the agent sees them in the file list.
+
+const ASSET_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', avif: 'image/avif' };
+const MAX_ASSET = 6 * 1024 * 1024;
+
+function saveUpload(dir, { name, data }) {
+  const raw = String(data || '');
+  const m = /^data:([a-z0-9.+/-]+);base64,(.+)$/i.exec(raw);
+  if (!m) throw new Error('expected a base64 data URL');
+  const mime = m[1].toLowerCase();
+  const ext = Object.keys(ASSET_TYPES).find((k) => ASSET_TYPES[k] === mime)
+    || (String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1];
+  if (!ext || !ASSET_TYPES[ext]) throw new Error('that file type is not supported');
+  const bytes = Buffer.from(m[2], 'base64');
+  if (!bytes.length) throw new Error('the file is empty');
+  if (bytes.length > MAX_ASSET) throw new Error('the file is larger than 6 MB');
+  const base = slug(String(name || '').replace(/\.[a-z0-9]+$/i, '')) || 'asset';
+  let rel = `art/${base}.${ext}`;
+  let n = 2;
+  while (fs.existsSync(path.join(dir, rel))) rel = `art/${base}-${n++}.${ext}`;
+  fs.mkdirSync(path.join(dir, 'art'), { recursive: true });
+  fs.writeFileSync(path.join(dir, rel), bytes);
+  return { path: rel, size: bytes.length, mimeType: ASSET_TYPES[ext] };
+}
+
+function listAssets(dir) {
+  const out = [];
+  for (const rel of canvasFiles(dir)) {
+    if (!/^art\//.test(rel)) continue;
+    const ext = rel.split('.').pop().toLowerCase();
+    if (!ASSET_TYPES[ext]) continue;
+    try { out.push({ path: rel, size: fs.statSync(path.join(dir, rel)).size, mimeType: ASSET_TYPES[ext] }); } catch {}
+  }
+  return out.sort((a, b) => a.path.localeCompare(b.path)).slice(0, 200);
 }
 
 // ── rasterising a saved logo ───────────────────────────────────────────────
@@ -659,6 +757,10 @@ module.exports = {
   tokensToStudio,
   generateLogos,
   generateImage,
+  imageTarget,
+  imageStatus,
+  saveUpload,
+  listAssets,
   sanitizeSvg,
   saveLogo,
   listLogos,

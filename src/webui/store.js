@@ -57,6 +57,10 @@ const DEFAULT_SETTINGS = {
   voiceHandsFree: false,
   // provider overrides saved from the UI (applied only when env is unset)
   provider: null,
+  // Image generation (Settings > Image generation). `provider` picks one of
+  // src/webui/image-providers.js and `apiKey` is that provider's key; when
+  // provider is null, `endpoint` names an entry in endpoints.json instead.
+  image: { provider: null, endpoint: null, model: '', apiKey: null, size: '1024x1024', quality: 'standard' },
   recentWorkspaces: [],
   // Directory new workspaces are created under. Workspaces live directly in
   // this folder (one level), never in nested sub-folders of it.

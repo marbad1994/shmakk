@@ -29,6 +29,7 @@ const { createGitHub, GitHubError } = require('./github');
 const design = require('./design');
 const pageCapture = require('./page-capture');
 const studio = require('./design-studio');
+const imageProviders = require('./image-providers');
 const { AutomationError } = require('./automations');
 const store = require('./store');
 const artefacts = require('./artefacts');
@@ -48,6 +49,22 @@ function maskKey(key) {
   if (!key) return null;
   const k = String(key);
   return k.length <= 12 ? '•'.repeat(k.length) : `${k.slice(0, 6)}…${k.slice(-4)}`;
+}
+
+// The image key never leaves the server: the UI is told whether one is saved
+// and gets a masked tail, and only sends a value when the person types one.
+function publicImage(image) {
+  const cfg = image && typeof image === 'object' ? image : {};
+  const key = String(cfg.apiKey || '');
+  return {
+    provider: cfg.provider || null,
+    endpoint: cfg.endpoint || null,
+    model: cfg.model || '',
+    size: cfg.size || '1024x1024',
+    quality: cfg.quality || 'standard',
+    hasApiKey: !!key,
+    apiKeyMasked: key ? maskKey(key) : null,
+  };
 }
 
 function readText(p, max = 512 * 1024) {
@@ -80,8 +97,11 @@ function readJson(p) {
 // cloud token (the node proxy injects it server-side).
 function publicSettings(settings) {
   const { token: _t, provider: _p, github: _g, cloud: _c, ...rest } = settings;
-  if (!_c) return rest;
-  return { ...rest, cloud: { ..._c, token: undefined } };
+  const out = { ...rest };
+  // Only when there is one: an image block the server never had stays absent.
+  if (settings.image) out.image = publicImage(settings.image);
+  if (!_c) return out;
+  return { ...out, cloud: { ..._c, token: undefined } };
 }
 
 function createApi(app) {
@@ -334,6 +354,28 @@ function createApi(app) {
     if ('systemPrompt' in body) app.settings.systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt.slice(0, 20000) : '';
     if ('workspacesRoot' in body) app.settings.workspacesRoot = body.workspacesRoot ? String(body.workspacesRoot).trim() || null : null;
     if ('transfer' in body) app.settings.transfer = body.transfer === 'move' ? 'move' : 'copy';
+    if (body.image && typeof body.image === 'object') {
+      const prev = app.settings.image || {};
+      const next = { ...prev };
+      const img = body.image;
+      if (img.provider !== undefined) {
+        const id = img.provider === null ? '' : String(img.provider).trim();
+        if (!id) next.provider = null;
+        else if (imageProviders.preset(id)) next.provider = id;
+        else throw new HttpError(400, `unknown image provider: ${id}`);
+      }
+      if (img.endpoint !== undefined) next.endpoint = img.endpoint ? String(img.endpoint).trim().slice(0, 120) : null;
+      if (img.model !== undefined) next.model = img.model ? String(img.model).trim().slice(0, 120) : '';
+      if (img.size !== undefined) {
+        const size = String(img.size || '').trim();
+        next.size = /^\d{2,5}x\d{2,5}$/.test(size) ? size : '1024x1024';
+      }
+      if (img.quality !== undefined) next.quality = img.quality === 'hd' ? 'hd' : 'standard';
+      // An empty string clears the key, a value replaces it, and leaving the
+      // field out keeps it, so editing the model cannot wipe the secret.
+      if (typeof img.apiKey === 'string') next.apiKey = img.apiKey.trim().slice(0, 500) || null;
+      app.settings.image = next;
+    }
     if ('cloud' in body) {
       const c = body.cloud;
       const prev = app.settings.cloud || {};
@@ -1334,6 +1376,69 @@ function createApi(app) {
     return { convId: conv.id, created, file, url: page.url, title: page.title, pages: pageCapture.list(dir).pages };
   });
 
+  // The captures page is an overview, so it lists every design that has pages
+  // rather than one design at a time. Each group carries the signed preview
+  // base so the grid can show the thumbnails saved with the capture.
+  add('GET', '/api/design-captures', () => {
+    const designs = [];
+    for (const conv of app.chat.list()) {
+      if (conv.mode !== 'design') continue;
+      const pages = pageCapture.list(design.ensureDir(conv.id)).pages;
+      if (!pages.length) continue;
+      designs.push({
+        convId: conv.id,
+        title: conv.title,
+        at: conv.updatedAt || conv.createdAt || 0,
+        base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`,
+        pages,
+      });
+    }
+    designs.sort((a, b) => b.at - a.at);
+    return { designs, sessions: pageCapture.sessions() };
+  });
+
+  add('PATCH', '/api/design/:id/capture', ({ params, body }) => {
+    const conv = designConv(params.id);
+    const file = String((body && body.file) || '');
+    const title = String((body && body.title) || '');
+    if (!file) throw new HttpError(400, 'file is required');
+    const page = pageCapture.rename(design.ensureDir(conv.id), file, title);
+    if (!page) throw new HttpError(404, 'that capture is not in this design');
+    app.broadcast({ t: 'design.changed', convId: conv.id });
+    return page;
+  });
+
+  add('GET', '/api/design-sessions', () => ({ sessions: pageCapture.sessions() }));
+  add('DELETE', '/api/design-sessions/:host', ({ params }) => {
+    const ok = pageCapture.forgetSession(params.host);
+    app.broadcast({ t: 'capture.sessions' });
+    return { ok };
+  });
+
+  // Sign in: the site opens in the browser pane beside the chat, on the same
+  // page the `browser` tool drives, so the person signs in where they can see
+  // it and nothing opens a second window. Captures of that host then start from
+  // the cookies the pane collected (page-capture.liveSession), instead of from
+  // a login shmakk has to keep on disk separately.
+  add('POST', '/api/design-login', async ({ body }) => {
+    const url = String((body && body.url) || '').trim();
+    if (!url) throw new HttpError(400, 'Paste the address of the site first');
+    const target = pageCapture.parseTarget(url);
+    await pageCapture.assertPublicHost(target.hostname);
+    if (!canResolve('playwright')) throw new HttpError(501, 'The browser pane needs Playwright');
+
+    const { ensurePage } = require('../browser');
+    const page = await ensurePage();
+    try {
+      await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    } catch {
+      // A slow or partly blocked load is still a usable sign-in page.
+    }
+    try { require('../core/browser-live').notify(page.url()); } catch { /* nothing streaming */ }
+    app.broadcast({ t: 'browser.open', url: page.url() });
+    return { host: target.hostname, url: page.url() };
+  });
+
   // ── compare view ────────────────────────────────────────────────────────
   // Each pane is a scratch buffer under .compare/<pane>. Loading copies a
   // source (working copy or version) into it; editing writes the buffer;
@@ -1446,18 +1551,21 @@ function createApi(app) {
     app.broadcast({ t: 'design.changed', convId: conv.id });
     return { tokens, css: studio.tokensToCss(tokens) };
   });
-  // Hand the system to the agent so it rewrites the design against the tokens.
-  add('POST', '/api/design/:id/tokens/apply', async ({ params }) => {
+  // Push the system into the design: the person edited colours, fonts and sizes
+  // here, and the agent rewrites the pages to use them.
+  add('POST', '/api/design/:id/tokens/update', async ({ params }) => {
     const conv = designConv(params.id);
     if (conv.run) throw new HttpError(409, 'wait for the current run to finish');
     const tokens = studio.readTokens(design.ensureDir(conv.id));
     const names = tokens.colors.map((c) => `--color-${c.name}`).join(', ');
-    const r = await app.chat.send(conv.id, 'Refactor the design to use the design system', {
+    const r = await app.chat.send(conv.id, 'Update the design to match the design system', {
       mode: 'ask',
+      view: { pane: 'system' },
       hint: [
-        'The design system is saved as tokens.css in the design folder, next to the pages.',
-        `Use it: link it with <link rel="stylesheet" href="tokens.css"> and replace hard-coded colours, font sizes, spacing and radii with the custom properties (${names}, --text-*, --space-*, --radius-*, --shadow-*).`,
-        'Keep the layout and copy identical. Only swap literal values for tokens, in every screen.',
+        'The design system was just edited in the studio. tokens.css in the design folder holds the values.',
+        `Bring every screen in line with it: link it with <link rel="stylesheet" href="tokens.css"> and use the custom properties instead of literal values (${names}, --text-*, --space-*, --radius-*, --shadow-*).`,
+        `Type faces: ${tokens.fonts.display} for display, ${tokens.fonts.sans} for body${tokens.fonts.mono ? `, ${tokens.fonts.mono} for code` : ''}.`,
+        'Keep composition, layout and copy as they are. Change the values, not the design decisions.',
       ].join('\n'),
     });
     if (!r.ok) throw new HttpError(409, r.error);

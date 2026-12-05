@@ -1661,6 +1661,31 @@ test('webui server: token auth, origin check, settings never leak secrets', () =
     assert.strictEqual(patched.profile, 'deep');
     const bad = await fetch(h.baseUrl + '/api/settings', { method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ profile: 'nope' }) });
     assert.strictEqual(bad.status, 400);
+
+    // Image generation: the key is stored server-side and never echoed back.
+    const patchImage = async (image) => {
+      const res = await fetch(h.baseUrl + '/api/settings', {
+        method: 'PATCH', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ image }),
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    assert.strictEqual('apiKey' in boot.settings.image, false);
+    let img = await patchImage({ provider: 'openai', model: 'gpt-image-1', apiKey: 'sk-test-secret-value' });
+    assert.strictEqual(img.status, 200);
+    assert.strictEqual(img.body.image.provider, 'openai');
+    assert.strictEqual(img.body.image.hasApiKey, true);
+    assert.strictEqual('apiKey' in img.body.image, false);
+    assert.ok(!JSON.stringify(img.body).includes('sk-test-secret-value'));
+    assert.strictEqual(require('../src/webui/store').loadSettings().image.apiKey, 'sk-test-secret-value');
+    // Leaving apiKey out keeps it, so editing the model cannot wipe the secret.
+    img = await patchImage({ model: 'dall-e-3' });
+    assert.strictEqual(img.body.image.model, 'dall-e-3');
+    assert.strictEqual(img.body.image.hasApiKey, true);
+    // An empty string clears it.
+    img = await patchImage({ apiKey: '' });
+    assert.strictEqual(img.body.image.hasApiKey, false);
+    assert.strictEqual(require('../src/webui/store').loadSettings().image.apiKey, null);
+    assert.strictEqual((await patchImage({ provider: 'nope' })).status, 400);
   } finally {
     await h.close();
   }

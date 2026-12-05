@@ -3,7 +3,8 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { socket } from '@/lib/ws';
 import { queryClient } from '@/lib/query';
-import type { AskItem, AttachmentRef, Bootstrap, ConvMeta, ConvSnapshot, DocPane, EffortLevel, Features, Item, Mode, NodeInfo, Project, Provider, ServerMsg, Settings, Status, TunnelStatus, ViewId } from '@/lib/types';
+import { useDesign } from '@/store/design';
+import type { AskItem, AttachmentRef, Bootstrap, ConvMeta, ConvSnapshot, DocPane, EffortLevel, Features, Item, Mode, NodeInfo, Project, Provider, ServerMsg, Settings, SettingsPatch, Status, TunnelStatus, ViewId } from '@/lib/types';
 
 const VIEWS: ViewId[] = ['chat', 'automations', 'makkros', 'github', 'skills', 'memory', 'plan', 'changes', 'recall', 'team', 'mcp', 'activity', 'artefacts', 'settings'];
 
@@ -129,7 +130,7 @@ interface AppState {
   pinConv(id: string, pinned: boolean): Promise<void>;
   deleteConv(id: string): Promise<void>;
   resetConv(): Promise<void>;
-  patchSettings(patch: Partial<Settings>): Promise<void>;
+  patchSettings(patch: SettingsPatch): Promise<void>;
   refreshStatus(): Promise<void>;
   setWorkspace(path: string): Promise<void>;
   createWorkspace(name: string): Promise<string>;
@@ -562,7 +563,11 @@ export const useApp = create<AppState>((set, get) => {
         syncHash();
       }
       if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
-      socket.send({ t: 'chat.send', convId: id, text, mode, attachments, node, effort: effort || null });
+      // Design chats carry the studio view along, so the agent knows which page
+      // the person is looking at when they say "this one".
+      const studio = useDesign.getState();
+      const view = get().convs.find((c) => c.id === id)?.mode === 'design' ? { pane: studio.pane, file: studio.activeFile } : null;
+      socket.send({ t: 'chat.send', convId: id, text, mode, attachments, node, effort: effort || null, view });
     },
 
     stop() {
@@ -585,7 +590,14 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     async patchSettings(patch) {
-      set((s) => ({ settings: { ...s.settings, ...patch } })); // optimistic
+      set((s) => {
+        // Optimistic, and shallow except for `image`: the server merges that
+        // block field by field, so the local copy has to as well.
+        const { image, ...rest } = patch;
+        const settings: Settings = { ...s.settings, ...rest };
+        if (image) settings.image = { ...s.settings.image, ...image } as Settings['image'];
+        return { settings };
+      });
       try { set({ settings: await api.patch<Settings>('/api/settings', patch) }); }
       catch (e) { toast.error((e as Error).message); }
     },

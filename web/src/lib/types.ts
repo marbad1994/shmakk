@@ -116,6 +116,17 @@ export interface CloudNode {
   remoteBind?: string | null;
   token?: string; // never sent back by the server; only accepted on save
 }
+export interface ImageSettings {
+  /** Mirrors ImageProvider in lib/config/imageGeneration.ts. */
+  provider: 'openai' | 'openrouter' | 'replicate' | 'stability' | null;
+  endpoint: string | null; // legacy: a named entry in endpoints.json
+  model: string;
+  size: string;
+  quality: 'standard' | 'hd';
+  hasApiKey?: boolean; // set by the server; the key itself is never sent back
+  apiKeyMasked?: string | null;
+  apiKey?: string; // write-only: a new key, or '' to clear the saved one
+}
 export interface Settings {
   review: boolean; yesFiles: boolean; noCorrection: boolean; noAi: boolean; debug: boolean;
   profile: string | null; ttsAuto: boolean; ttsVoice: string | null; voiceLanguage: string | null;
@@ -124,9 +135,16 @@ export interface Settings {
   modelByMode: Record<Mode, string | null>; // per-space model override (null = default)
   reasoningEffort?: EffortLevel | null;    // reasoning effort for reasoning-capable models (null = provider default)
   systemPrompt: string;                    // global instruction for every conversation
+  image?: ImageSettings;                   // image generation provider, model and (server-side) key
   cloud?: CloudNode | null;                // cloud node this computer proxies to (absent when unset)
   transfer?: 'copy' | 'move';              // default for moving sessions between nodes
 }
+/**
+ * Body of PATCH /api/settings: anything in Settings, with the image block
+ * partial so the form can send one field without restating the rest.
+ */
+export type SettingsPatch = Partial<Omit<Settings, 'image'>> & { image?: Partial<ImageSettings> };
+
 export interface RegistryModel {
   name: string; // preset name in ~/.config/shmakk/endpoints.json
   model: string; // model id sent to the provider
