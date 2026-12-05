@@ -735,12 +735,19 @@ class ChatManager {
       const onData = (chunk) => {
         let s = tail + chunk.toString('utf8');
         tail = '';
-        // Hold back anything that might be (the start of) the cwd marker.
-        const idx = s.indexOf(`\n${CWD_MARKER}`);
-        if (idx !== -1) { tail = s.slice(idx); s = s.slice(0, idx); }
-        else if (s.length > CWD_MARKER.length + 1) {
-          const keep = s.lastIndexOf('\n');
-          if (keep !== -1 && s.length - keep <= CWD_MARKER.length + 1) { tail = s.slice(keep); s = s.slice(0, keep); }
+        // Hold back the cwd marker and everything after it. The wrapper always
+        // prints a newline immediately before the marker, so keeping a rolling
+        // window of CWD_MARKER.length + 1 bytes guarantees the newline and the
+        // marker body are buffered together even when a chunk splits them apart.
+        const idx = s.indexOf(CWD_MARKER);
+        if (idx !== -1) {
+          let cut = idx;
+          if (cut > 0 && s[cut - 1] === '\n') cut -= 1;
+          tail = s.slice(cut); // "\n__SHMAKK_CWD__…" parsed on close
+          s = s.slice(0, cut);
+        } else {
+          const hold = Math.min(s.length, CWD_MARKER.length + 1);
+          if (hold > 0) { tail = s.slice(s.length - hold); s = s.slice(0, s.length - hold); }
         }
         if (!s) return;
         total += s.length;
