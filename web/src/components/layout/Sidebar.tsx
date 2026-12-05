@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
-  Activity, Boxes, Brain, ChevronRight, Cloud, Columns2, Folder, FolderKanban, FolderPlus, GitBranch, History, ListChecks, Monitor,
+  Activity, Boxes, Brain, ChevronRight, Cloud, Folder, FolderKanban, FolderPlus, GitBranch, History, ListChecks, Monitor,
   PanelLeftClose, Plug, Plus, Server, Settings, Sparkles, SquareArrowOutUpRight, Users, Zap,
 } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -45,9 +45,6 @@ export function Sidebar() {
   const [sshOpen, setSshOpen] = useState(false);
   const [draft, setDraft] = useState({ name: '', description: '', shareContext: true });
   const info = modeInfo(mode);
-  // In a window that shows one space, offer the next one in a window of its own.
-  const cycle = MODES.map((m) => m.id);
-  const nextMode = cycle[(cycle.indexOf(lockedMode ?? mode) + 1) % cycle.length];
   // The Linux account name, shown in the bottom-left account menu.
   const user = basename(home) || 'you';
 
@@ -103,16 +100,21 @@ export function Sidebar() {
 
       {/* The four spaces, unless this window was opened for one of them */}
       {lockedMode ? (
-        <div className="mx-2.5 mb-1 flex items-center justify-between rounded-xl border border-line bg-sunken px-2.5 py-2">
-          <span className={cn('inline-flex items-center gap-1.5 text-[11.5px] font-semibold [&_svg]:size-[17px]', info.tone)}>
-            {info.icon}{info.label}<span className="text-faint font-normal">only</span>
-          </span>
-          <Tip label={<>Open {modeInfo(nextMode).label} in its own window <kbd>{modKey} Shift {MODES.findIndex((m) => m.id === nextMode) + 1}</kbd></>}>
-            <button type="button" aria-label={`Open ${modeInfo(nextMode).label} in its own window`} onClick={() => openModeWindow(nextMode)}
-              className="grid size-7 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg [&_svg]:size-4">
-              <Columns2 />
-            </button>
-          </Tip>
+        /* This window is one space. The other three are a window away. */
+        <div role="group" aria-label="Spaces" className="mx-2.5 mb-1 grid grid-cols-4 gap-0.5 rounded-xl border border-line bg-sunken p-[3px]">
+          {MODES.map((m, i) => {
+            const here = m.id === lockedMode;
+            return (
+              <Tip key={m.id} label={here ? <>{m.label} only, in this window</> : <>Open {m.label} in its own window <kbd>{modKey} Shift {i + 1}</kbd></>}>
+                <button type="button" aria-current={here || undefined} aria-label={here ? `${m.label} only, in this window` : `Open ${m.label} in its own window`}
+                  onClick={() => { if (!here) { haptic(); openModeWindow(m.id); } }}
+                  className={cn('grid justify-items-center gap-0.5 rounded-[9px] py-1.5 text-[10.5px] font-medium text-faint hover:text-fg touch:py-2 touch:text-[11px] [&_svg]:size-[17px]',
+                    here && cn('bg-raised shadow-sm', m.tone))}>
+                  {m.icon}{m.label}
+                </button>
+              </Tip>
+            );
+          })}
         </div>
       ) : (
         <div className="mx-2.5 mb-1 flex items-center gap-1">
