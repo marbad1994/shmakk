@@ -355,13 +355,14 @@ const TOOLS = [
       properties: {
         ops: {
           type: 'array',
-          description: 'Applied in order. add/update/remove/set/clear/text mutate; read only reports.',
+          description: 'Applied in order. add/update/remove/reorder/set/clear/text mutate; read only reports.',
           items: {
             type: 'object',
             properties: {
-              op: { type: 'string', enum: ['read', 'add', 'update', 'remove', 'set', 'clear', 'text'] },
-              id: { type: 'string', description: 'Item id for update/remove' },
-              item: { type: 'object', description: 'The shape: {type, x, y, w, h, fill, stroke, strokeWidth, r, text, size, weight, font, tracking, anchor, href, rotate, opacity}' },
+              op: { type: 'string', enum: ['read', 'add', 'update', 'remove', 'reorder', 'set', 'clear', 'text'] },
+              id: { type: 'string', description: 'Item id for update/remove/reorder' },
+              to: { type: 'number', description: 'New z-index for reorder: 0 is the bottom, items.length the top (op reorder)' },
+              item: { type: 'object', description: 'The shape: {type, x, y, w, h, fill, stroke, strokeWidth, r, text, size, weight, font, tracking, anchor, href, rotate, opacity, hidden, locked, label}' },
               patch: { type: 'object', description: 'Fields to change on update' },
               text: { type: 'string', description: 'Copy for the wordmark (op text)' },
               width: { type: 'number', description: 'Canvas width (op set)' },

@@ -681,7 +681,7 @@ async function saveLogoFromCanvas(dir, name) {
   fs.mkdirSync(path.join(outDir, 'assets'), { recursive: true });
   const seen = new Set();
   for (const it of doc.items) {
-    if (it.type !== 'image' || !it.href || seen.has(it.href)) continue;
+    if (it.hidden || it.type !== 'image' || !it.href || seen.has(it.href)) continue;
     seen.add(it.href);
     const src = path.join(dir, it.href);
     if (!fs.existsSync(src)) continue;

@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Circle, Copy, Download, ImagePlus, Minus, MousePointer2, Save, Square, Trash2, Type, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  ChevronDown, Circle, Copy, Download, Eye, EyeOff, Image as ImageIcon, ImagePlus,
+  Layers, Lock, LockOpen, Minus, MousePointer2, Save, Square, Trash2, Type, X, ZoomIn, ZoomOut,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -23,6 +26,9 @@ interface LogoItem {
   r?: number;
   opacity: number;
   rotate: number;
+  label?: string;
+  hidden?: boolean;
+  locked?: boolean;
   fill?: string | null;
   stroke?: string | null;
   strokeWidth?: number;
@@ -58,38 +64,54 @@ interface LogoDocData {
 
 type Tool = 'select' | 'rect' | 'ellipse' | 'line' | 'text';
 
+type ResizeDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+type AlignEdge = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom';
+interface Box { x: number; y: number; w: number; h: number }
+
 type Drag =
   | { kind: 'move'; id: string; sx: number; sy: number; ox: number; oy: number; cx: number; cy: number }
-  | { kind: 'resize'; id: string; sx: number; sy: number; ow: number; oh: number; cx: number; cy: number }
+  | { kind: 'resize'; id: string; dir: ResizeDir; sx: number; sy: number; x0: number; y0: number; w0: number; h0: number; box: Box; ratio: boolean }
   | { kind: 'draw'; tool: Tool; sx: number; sy: number; cx: number; cy: number };
 
-const ACCENT = '#f2683c';
+type ResizeDrag = Extract<Drag, { kind: 'resize' }>;
+
 const CANVAS_MIN = 64;
 const CANVAS_MAX = 4096;
+
+const RESIZE_HANDLES: { dir: ResizeDir; fx: 0 | 0.5 | 1; fy: 0 | 0.5 | 1; cursor: string }[] = [
+  { dir: 'nw', fx: 0, fy: 0, cursor: 'nwse-resize' },
+  { dir: 'n', fx: 0.5, fy: 0, cursor: 'ns-resize' },
+  { dir: 'ne', fx: 1, fy: 0, cursor: 'nesw-resize' },
+  { dir: 'e', fx: 1, fy: 0.5, cursor: 'ew-resize' },
+  { dir: 'se', fx: 1, fy: 1, cursor: 'nwse-resize' },
+  { dir: 's', fx: 0.5, fy: 1, cursor: 'ns-resize' },
+  { dir: 'sw', fx: 0, fy: 1, cursor: 'nesw-resize' },
+  { dir: 'w', fx: 0, fy: 0.5, cursor: 'ew-resize' },
+];
 
 const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
 // Give the raster a real size when the SVG only has a viewBox.
-function sized(svg: string, size: number): string {
-  const withW = /<svg\b[^>]*\swidth\s*=/.test(svg) ? svg : svg.replace(/<svg\b/, `<svg width="${size}"`);
-  return /<svg\b[^>]*\sheight\s*=/.test(withW) ? withW : withW.replace(/<svg\b/, `<svg height="${size}"`);
+function sized(svg: string, width: number, height: number): string {
+  const withW = /<svg\b[^>]*\swidth\s*=/.test(svg) ? svg : svg.replace(/<svg\b/, `<svg width="${width}"`);
+  return /<svg\b[^>]*\sheight\s*=/.test(withW) ? withW : withW.replace(/<svg\b/, `<svg height="${height}"`);
 }
 
-async function svgToPng(svg: string, size: number): Promise<Uint8Array> {
+async function rasterize(svg: string, width: number, height: number): Promise<Uint8Array> {
   const img = new Image();
   img.decoding = 'async';
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();
     img.onerror = () => reject(new Error('Could not rasterise the SVG'));
-    img.src = svgUrl(sized(svg, size));
+    img.src = svgUrl(sized(svg, width, height));
   });
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('No canvas 2D context');
-  ctx.clearRect(0, 0, size, size);
-  ctx.drawImage(img, 0, 0, size, size);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('PNG encoding failed');
   return new Uint8Array(await blob.arrayBuffer());
@@ -157,7 +179,7 @@ function transformOf(item: LogoItem): string | undefined {
   return `rotate(${item.rotate} ${cx} ${cy})`;
 }
 
-function bboxOf(it: LogoItem): { x: number; y: number; w: number; h: number } {
+function bboxOf(it: LogoItem): Box {
   switch (it.type) {
     case 'line': {
       const x = Math.min(it.x1 ?? 0, it.x2 ?? 0);
@@ -175,6 +197,54 @@ function bboxOf(it: LogoItem): { x: number; y: number; w: number; h: number } {
   }
 }
 
+// The same markup the server renderer produces, used only for export selection.
+function itemMarkup(it: LogoItem, base: string): string {
+  const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+  const attr = (o: Record<string, unknown>) => Object.entries(o)
+    .filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== false)
+    .map(([k, v]) => `${k}="${esc(v)}"`)
+    .join(' ');
+  const paint = { fill: it.fill ?? undefined, stroke: it.stroke ?? undefined, 'stroke-width': it.strokeWidth || undefined };
+  const opacity = it.opacity === 1 ? undefined : it.opacity;
+  const transform = transformOf(it);
+  switch (it.type) {
+    case 'rect':
+      return `<rect ${attr({ x: it.x, y: it.y, width: it.w, height: it.h, rx: it.r || undefined, ...paint, opacity, transform })} />`;
+    case 'ellipse':
+      return `<ellipse ${attr({ cx: it.x + (it.w || 0) / 2, cy: it.y + (it.h || 0) / 2, rx: (it.w || 0) / 2, ry: (it.h || 0) / 2, ...paint, opacity, transform })} />`;
+    case 'line':
+      return `<line ${attr({ x1: it.x1, y1: it.y1, x2: it.x2, y2: it.y2, stroke: it.stroke, 'stroke-width': it.strokeWidth, 'stroke-linecap': 'round', opacity, transform })} />`;
+    case 'path':
+      return `<path ${attr({ d: it.d, transform: `translate(${it.x} ${it.y})${it.rotate ? ` rotate(${it.rotate} ${(it.w || 0) / 2} ${(it.h || 0) / 2})` : ''}`, ...paint, opacity })} />`;
+    case 'text':
+      return `<text ${attr({ x: it.x, y: it.y, fill: it.fill, 'font-family': it.font, 'font-size': it.size, 'font-weight': it.weight, 'letter-spacing': it.tracking || undefined, 'text-anchor': it.anchor === 'start' ? undefined : it.anchor, 'dominant-baseline': 'text-before-edge', opacity, transform })}>${esc(it.text ?? '')}</text>`;
+    case 'image':
+      return `<image ${attr({ href: `${base}${it.href}`, x: it.x, y: it.y, width: it.w, height: it.h, opacity, transform })} />`;
+    default:
+      return '';
+  }
+}
+
+function resizeBox(d: ResizeDrag, px: number, py: number): Box {
+  const dx = px - d.sx;
+  const dy = py - d.sy;
+  let { x, y, w, h } = { x: d.x0, y: d.y0, w: d.w0, h: d.h0 };
+  if (d.dir.includes('e')) w = d.w0 + dx;
+  if (d.dir.includes('s')) h = d.h0 + dy;
+  if (d.dir.includes('w')) { w = d.w0 - dx; x = d.x0 + dx; }
+  if (d.dir.includes('n')) { h = d.h0 - dy; y = d.y0 + dy; }
+  w = Math.max(1, w);
+  h = Math.max(1, h);
+  if (d.ratio && d.dir.length === 2) {
+    const aspect = d.w0 / Math.max(1, d.h0);
+    if (Math.abs((w - d.w0) / Math.max(1, d.w0)) > Math.abs((h - d.h0) / Math.max(1, d.h0))) h = w / aspect;
+    else w = h * aspect;
+    if (d.dir.includes('w')) x = d.x0 + d.w0 - w;
+    if (d.dir.includes('n')) y = d.y0 + d.h0 - h;
+  }
+  return { x: round1(x), y: round1(y), w: round1(w), h: round1(h) };
+}
+
 const TOOLS: { id: Tool; icon: typeof MousePointer2; label: string }[] = [
   { id: 'select', icon: MousePointer2, label: 'Select and move' },
   { id: 'rect', icon: Square, label: 'Rectangle' },
@@ -182,6 +252,41 @@ const TOOLS: { id: Tool; icon: typeof MousePointer2; label: string }[] = [
   { id: 'line', icon: Minus, label: 'Line' },
   { id: 'text', icon: Type, label: 'Text' },
 ];
+
+function layerLabel(it: LogoItem): string {
+  if (it.label) return it.label;
+  if (it.type === 'text') return (it.text || 'Text').slice(0, 24);
+  return it.type.charAt(0).toUpperCase() + it.type.slice(1);
+}
+
+function TypeIcon({ type }: { type: ItemType }) {
+  if (type === 'rect') return <Square className="size-3.5" />;
+  if (type === 'ellipse') return <Circle className="size-3.5" />;
+  if (type === 'line') return <Minus className="size-3.5" />;
+  if (type === 'text') return <Type className="size-3.5" />;
+  if (type === 'image') return <ImageIcon className="size-3.5" />;
+  return (
+    <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+      <path d="M3 12 Q8 3 13 12" />
+    </svg>
+  );
+}
+
+// Small alignment glyphs, drawn here so the icon set stays predictable.
+function AlignGlyph({ edge }: { edge: AlignEdge }) {
+  const line = { stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' as const };
+  const box = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 };
+  return (
+    <svg viewBox="0 0 16 16" className="size-3.5">
+      {edge === 'left' && <><line x1="2.5" y1="2.5" x2="2.5" y2="13.5" {...line} /><rect x="5.5" y="5" width="8" height="6" rx="1" {...box} /></>}
+      {edge === 'hcenter' && <><line x1="8" y1="2.5" x2="8" y2="13.5" {...line} /><rect x="4" y="5" width="8" height="6" rx="1" {...box} /></>}
+      {edge === 'right' && <><line x1="13.5" y1="2.5" x2="13.5" y2="13.5" {...line} /><rect x="2.5" y="5" width="8" height="6" rx="1" {...box} /></>}
+      {edge === 'top' && <><line x1="2.5" y1="2.5" x2="13.5" y2="2.5" {...line} /><rect x="5" y="5.5" width="6" height="8" rx="1" {...box} /></>}
+      {edge === 'vcenter' && <><line x1="2.5" y1="8" x2="13.5" y2="8" {...line} /><rect x="5" y="4" width="6" height="8" rx="1" {...box} /></>}
+      {edge === 'bottom' && <><line x1="2.5" y1="13.5" x2="13.5" y2="13.5" {...line} /><rect x="5" y="2.5" width="6" height="8" rx="1" {...box} /></>}
+    </svg>
+  );
+}
 
 // One item rendered inside the shared <svg>, so it can carry pointer handlers.
 function ItemShape({ item, base, cursor, onPointerDown }: {
@@ -224,10 +329,11 @@ function drawPreview(tool: Tool, sx: number, sy: number, cx: number, cy: number,
 
 /**
  * The graphic tool. One document per conversation, shared with the agent's
- * design_logo tool, so both edit the same logo.json. The person draws shapes,
- * types text and drops in images by hand; the agent can also generate or tweak
- * the logo through chat. Every edit lands on the server and comes back through
- * the design.changed tick, so the two stay in sync.
+ * design_logo tool, so both edit the same logo.json. The person builds a mark
+ * with a layers stack, a selection quick menu, eight resize handles and an
+ * inspector for geometry, fill, stroke, opacity and export; the agent can also
+ * generate or tweak the same logo through chat. Every edit lands on the server
+ * and comes back through the design.changed tick, so the two stay in sync.
  */
 export function LogoMaker({ convId }: { convId: string | null }) {
   const tick = useApp((s) => (convId ? s.designTick[convId] || 0 : 0));
@@ -241,10 +347,16 @@ export function LogoMaker({ convId }: { convId: string | null }) {
   const fileRef = useRef<HTMLInputElement>(null);
   // The style the next shape is drawn with.
   const [newFill, setNewFill] = useState('#f2683c');
-  const [newStroke, setNewStroke] = useState('#111111');
+  const [newStroke, setNewStroke] = useState<string>('#111111');
   const [brandName, setBrandName] = useState('logo');
   // Local copy of the selected item while the inspector edits it.
   const [form, setForm] = useState<LogoItem | null>(null);
+  const [showLayers, setShowLayers] = useState(true);
+  const [ratioLock, setRatioLock] = useState(false);
+  const [exportScale, setExportScale] = useState(2);
+  const [layerDragId, setLayerDragId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
 
   const { data } = useQuery({
     queryKey: ['design-logo-doc', convId, tick],
@@ -312,12 +424,15 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     };
   };
 
+  const commit = (ops: unknown[]) => mutateOps.mutate(ops);
+  const updateItem = (id: string, patch: Record<string, unknown>) => commit([{ op: 'update', id, patch }]);
+
   const onMove = (e: PointerEvent) => {
     const d = dragRef.current;
     if (!d) return;
     const p = toCanvas(e);
     if (d.kind === 'move') setDrag({ ...d, cx: p.x - d.sx + d.ox, cy: p.y - d.sy + d.oy });
-    else if (d.kind === 'resize') setDrag({ ...d, cx: Math.max(1, d.ow + (p.x - d.sx)), cy: Math.max(1, d.oh + (p.y - d.sy)) });
+    else if (d.kind === 'resize') setDrag({ ...d, box: resizeBox(d, p.x, p.y) });
     else setDrag({ ...d, cx: p.x, cy: p.y });
   };
 
@@ -332,11 +447,9 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     if (d.kind === 'move') {
       const nx = round1(p.x - d.sx + d.ox);
       const ny = round1(p.y - d.sy + d.oy);
-      if (Math.abs(nx - d.ox) > 0.01 || Math.abs(ny - d.oy) > 0.01) {
-        mutateOps.mutate([{ op: 'update', id: d.id, patch: { x: nx, y: ny } }]);
-      }
+      if (Math.abs(nx - d.ox) > 0.01 || Math.abs(ny - d.oy) > 0.01) updateItem(d.id, { x: nx, y: ny });
     } else if (d.kind === 'resize') {
-      mutateOps.mutate([{ op: 'update', id: d.id, patch: { w: round1(d.cx), h: round1(d.cy) } }]);
+      updateItem(d.id, { ...resizeBox(d, p.x, p.y) });
     } else if (d.kind === 'draw') {
       finishDraw(d.tool, d.sx, d.sy, p.x, p.y);
     }
@@ -352,9 +465,9 @@ export function LogoMaker({ convId }: { convId: string | null }) {
   const onItemPointerDown = (e: React.PointerEvent, item: LogoItem) => {
     if (tool !== 'select') return;
     e.stopPropagation();
-    if ((e.target as Element).closest('[data-handle]')) return;
-    const p = toCanvas(e);
     setSelectedId(item.id);
+    if (item.locked) return;
+    const p = toCanvas(e);
     start({ kind: 'move', id: item.id, sx: p.x, sy: p.y, ox: item.x, oy: item.y, cx: item.x, cy: item.y });
   };
 
@@ -366,14 +479,15 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     const p = toCanvas(e);
     if (tool === 'text') {
       const id = uid();
-      mutateOps.mutate([{
+      commit([{
         op: 'add',
         item: {
           id, type: 'text', text: 'Text', x: round1(p.x), y: round1(p.y),
-          size: Math.round(doc?.height ?? 512 / 8), fill: newFill || '#111111', font: doc?.fonts.display, weight: 600,
+          size: Math.round((doc?.height ?? 512) / 8), fill: newFill || '#111111', font: doc?.fonts?.display ?? 'Inter, system-ui, sans-serif', weight: 600,
         },
       }]);
       setSelectedId(id);
+      setTool('select');
       return;
     }
     start({ kind: 'draw', tool, sx: p.x, sy: p.y, cx: p.x, cy: p.y });
@@ -386,22 +500,94 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     const h = Math.abs(cy - sy);
     if (t === 'line' ? (w < 1 && h < 1) : (w < 2 || h < 2)) return;
     const id = uid();
-    const common = { id, x: round1(x), y: round1(y), opacity: 1, rotate: 0, fill: newFill || null, stroke: newStroke || null, strokeWidth: 2 };
+    const common = { id, x: round1(x), y: round1(y), opacity: 1, rotate: 0, fill: newFill || null, stroke: newStroke || null, strokeWidth: newStroke ? 2 : 0 };
     const item = t === 'rect' ? { ...common, type: 'rect' as const, w: round1(w), h: round1(h), r: 0 }
       : t === 'ellipse' ? { ...common, type: 'ellipse' as const, w: round1(w), h: round1(h) }
         : { ...common, type: 'line' as const, x1: round1(sx), y1: round1(sy), x2: round1(cx), y2: round1(cy), fill: null };
-    mutateOps.mutate([{ op: 'add', item }]);
+    commit([{ op: 'add', item }]);
+    setSelectedId(id);
+    setTool('select');
+  };
+
+  const startResize = (e: React.PointerEvent, dir: ResizeDir) => {
+    const it = selectedItem;
+    if (!it || it.locked) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const b = bboxOf(it);
+    const p = toCanvas(e);
+    start({
+      kind: 'resize', id: it.id, dir, sx: p.x, sy: p.y,
+      x0: b.x, y0: b.y, w0: Math.max(1, b.w), h0: Math.max(1, b.h),
+      box: { ...b }, ratio: ratioLock || e.shiftKey,
+    });
+  };
+
+  const duplicateSelected = () => {
+    const src = form ?? selectedItem;
+    if (!src) return;
+    const id = uid();
+    const copy: LogoItem = { ...src, id, x: round1(src.x + 16), y: round1(src.y + 16), label: src.label ? `${src.label} copy` : '' };
+    if (src.type === 'line') {
+      copy.x1 = round1((src.x1 ?? 0) + 16);
+      copy.x2 = round1((src.x2 ?? 0) + 16);
+      copy.y1 = round1((src.y1 ?? 0) + 16);
+      copy.y2 = round1((src.y2 ?? 0) + 16);
+    }
+    commit([{ op: 'add', item: copy }]);
     setSelectedId(id);
   };
 
-  const onResizePointerDown = (e: React.PointerEvent) => {
-    if (!selectedItem) return;
-    e.stopPropagation();
-    const p = toCanvas(e);
-    start({ kind: 'resize', id: selectedItem.id, sx: p.x, sy: p.y, ow: selectedItem.w ?? 0, oh: selectedItem.h ?? 0, cx: selectedItem.w ?? 0, cy: selectedItem.h ?? 0 });
+  const removeSelected = () => {
+    if (!selectedId) return;
+    commit([{ op: 'remove', id: selectedId }]);
+    setSelectedId(null);
   };
 
-  const onFile = async (file: File) => {
+  const alignSelected = (edge: AlignEdge) => {
+    const it = form ?? selectedItem;
+    if (!it || !doc) return;
+    const b = bboxOf(it);
+    const target = { x: b.x, y: b.y };
+    if (edge === 'left') target.x = 0;
+    if (edge === 'hcenter') target.x = (doc.width - b.w) / 2;
+    if (edge === 'right') target.x = doc.width - b.w;
+    if (edge === 'top') target.y = 0;
+    if (edge === 'vcenter') target.y = (doc.height - b.h) / 2;
+    if (edge === 'bottom') target.y = doc.height - b.h;
+    const dx = target.x - b.x;
+    const dy = target.y - b.y;
+    if (it.type === 'line') {
+      updateItem(it.id, {
+        x1: round1((it.x1 ?? 0) + dx), x2: round1((it.x2 ?? 0) + dx),
+        y1: round1((it.y1 ?? 0) + dy), y2: round1((it.y2 ?? 0) + dy),
+        x: round1(it.x + dx), y: round1(it.y + dy),
+      });
+    } else {
+      updateItem(it.id, { x: round1(it.x + dx), y: round1(it.y + dy) });
+    }
+  };
+
+  const centerSelected = () => {
+    const it = form ?? selectedItem;
+    if (!it || !doc) return;
+    const b = bboxOf(it);
+    const dx = (doc.width - b.w) / 2 - b.x;
+    const dy = (doc.height - b.h) / 2 - b.y;
+    if (it.type === 'line') {
+      updateItem(it.id, {
+        x1: round1((it.x1 ?? 0) + dx), x2: round1((it.x2 ?? 0) + dx),
+        y1: round1((it.y1 ?? 0) + dy), y2: round1((it.y2 ?? 0) + dy),
+        x: round1(it.x + dx), y: round1(it.y + dy),
+      });
+    } else {
+      updateItem(it.id, { x: round1(it.x + dx), y: round1(it.y + dy) });
+    }
+  };
+
+  const reorder = (id: string, to: number) => commit([{ op: 'reorder', id, to }]);
+
+  async function onFile(file: File) {
     if (!doc) return;
     const dataUrl = await toDataUrl(file);
     const dims = await imageSize(dataUrl);
@@ -410,43 +596,86 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     const w = round1(dims.w * scale);
     const h = round1(dims.h * scale);
     const id = uid();
-    mutateOps.mutate([{ op: 'add', item: { id, type: 'image', href: saved.path, x: round1((doc.width - w) / 2), y: round1((doc.height - h) / 2), w, h, opacity: 1, rotate: 0 } }]);
+    commit([{ op: 'add', item: { id, type: 'image', href: saved.path, x: round1((doc.width - w) / 2), y: round1((doc.height - h) / 2), w, h, opacity: 1, rotate: 0 } }]);
     setSelectedId(id);
-  };
+  }
 
   const exportSvg = () => data && download(data.svg, `${brandName.trim() || 'logo'}.svg`, 'image/svg+xml');
   const exportPng = async () => {
-    if (!data) return;
-    try { download(await svgToPng(data.svg, 1024), `${brandName.trim() || 'logo'}.png`, 'image/png'); }
+    if (!data || !doc) return;
+    try { download(await rasterize(data.svg, doc.width * exportScale, doc.height * exportScale), `${brandName.trim() || 'logo'}.png`, 'image/png'); }
     catch (e) { toast.error((e as Error).message); }
   };
   const exportIco = async () => {
     if (!data) return;
-    try { download(pngToIco(await svgToPng(data.svg, 256), 256), 'favicon.ico', 'image/x-icon'); }
+    try { download(pngToIco(await rasterize(data.svg, 256, 256), 256), 'favicon.ico', 'image/x-icon'); }
     catch (e) { toast.error((e as Error).message); }
+  };
+  const exportSelection = async () => {
+    const it = form ?? selectedItem;
+    if (!it || it.type === 'image') {
+      toast.error('Export the whole canvas for placed images');
+      return;
+    }
+    const b = bboxOf(it);
+    const pad = 8;
+    const vb = { x: b.x - pad, y: b.y - pad, w: Math.max(1, b.w + pad * 2), h: Math.max(1, b.h + pad * 2) };
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}" width="${Math.round(vb.w * exportScale)}" height="${Math.round(vb.h * exportScale)}">${itemMarkup(it, base)}</svg>`;
+    try {
+      download(await rasterize(svg, vb.w * exportScale, vb.h * exportScale), `${brandName.trim() || 'logo'}-selection.png`, 'image/png');
+    } catch (e) { toast.error((e as Error).message); }
   };
 
   const displayDoc = useMemo(() => {
     if (!doc) return null;
     if (!drag) return doc;
     if (drag.kind === 'move') return { ...doc, items: doc.items.map((i) => (i.id === drag.id ? { ...i, x: drag.cx, y: drag.cy } : i)) };
-    if (drag.kind === 'resize') return { ...doc, items: doc.items.map((i) => (i.id === drag.id ? { ...i, w: drag.cx, h: drag.cy } : i)) };
+    if (drag.kind === 'resize') return { ...doc, items: doc.items.map((i) => (i.id === drag.id ? { ...i, ...drag.box } : i)) };
     return doc;
   }, [doc, drag]);
 
-  const selectedBbox = selectedItem ? bboxOf(selectedItem) : null;
-  const handle = 10 / zoom;
-  const drawing = drag?.kind === 'draw' ? drawPreview(drag.tool, drag.sx, drag.sy, drag.cx, drag.cy, newFill, newStroke, 2) : null;
+  const liveSelected = displayDoc && selectedId ? displayDoc.items.find((i) => i.id === selectedId) ?? null : null;
+  const overlayBox = liveSelected ? bboxOf(liveSelected) : null;
+  const drawing = drag?.kind === 'draw' ? drawPreview(drag.tool, drag.sx, drag.sy, drag.cx, drag.cy, newFill, newStroke, newStroke ? 2 : 0) : null;
 
   const patchForm = (p: Partial<LogoItem>) => setForm((f) => (f ? { ...f, ...p } : f));
-  const canResize = selectedItem && (selectedItem.type === 'rect' || selectedItem.type === 'ellipse' || selectedItem.type === 'image');
+  const canResize = !!selectedItem && (selectedItem.type === 'rect' || selectedItem.type === 'ellipse' || selectedItem.type === 'image');
+  const showOverlay = tool === 'select' && !!selectedItem && !selectedItem.hidden && !!overlayBox;
+
+  // Keyboard: nudge, delete, duplicate, escape. Ignored while typing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (!selectedId) return;
+      if (e.key === 'Escape') { setSelectedId(null); return; }
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeSelected(); return; }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); return; }
+      if (e.key.startsWith('Arrow')) {
+        const cur = doc?.items.find((i) => i.id === selectedId);
+        if (!cur || cur.locked) return;
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        updateItem(selectedId, { x: round1(cur.x + dx), y: round1(cur.y + dy) });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedId, doc]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!convId) {
     return <div className="flex h-full items-center justify-center p-6 text-sm text-dim">Open a design conversation to draw a logo.</div>;
   }
 
+  const ordered = doc ? [...doc.items].map((it, i) => ({ it, i })).reverse() : [];
+  const selBox = overlayBox;
+  const zoomW = (doc?.width ?? 0) * zoom;
+  const zoomH = (doc?.height ?? 0) * zoom;
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col bg-panel">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-1 border-b border-line px-2 py-1.5">
         {TOOLS.map((t) => {
@@ -479,45 +708,183 @@ export function LogoMaker({ convId }: { convId: string | null }) {
           </button>
         </Tip>
         <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/avif" className="hidden" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) void onFile(f); e.currentTarget.value = ''; }} />
+        <Tip label={showLayers ? 'Hide layers' : 'Show layers'}>
+          <button
+            type="button"
+            aria-label={showLayers ? 'Hide layers' : 'Show layers'}
+            aria-pressed={showLayers}
+            onClick={() => setShowLayers((v) => !v)}
+            className={cn('grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg', showLayers && 'bg-accent/15 text-accent')}
+          >
+            <Layers className="size-4" />
+          </button>
+        </Tip>
         <span className="ml-auto" />
         <Tip label="Zoom out"><button type="button" aria-label="Zoom out" onClick={() => setZoom((z) => clamp(z / 1.25, 0.05, 8))} className="grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg"><ZoomOut className="size-4" /></button></Tip>
         <span className="w-11 text-center text-xs tabular-nums text-dim">{Math.round(zoom * 100)}%</span>
         <Tip label="Zoom in"><button type="button" aria-label="Zoom in" onClick={() => setZoom((z) => clamp(z * 1.25, 0.05, 8))} className="grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg"><ZoomIn className="size-4" /></button></Tip>
         <Tip label="Fit to window"><button type="button" aria-label="Fit" onClick={() => { const el = scrollRef.current; if (el && doc) { const pad = 56; setZoom(clamp(Math.min((el.clientWidth - pad * 2) / doc.width, (el.clientHeight - pad * 2) / doc.height), 0.05, 8)); } }} className="grid h-8 place-items-center rounded-lg px-2 text-xs text-dim hover:bg-hover hover:text-fg">Fit</button></Tip>
         <span className="mx-1 h-5 w-px bg-line" />
-        <Button size="sm" onClick={exportSvg} disabled={!data}><Download className="size-3.5" /> SVG</Button>
-        <Button size="sm" onClick={() => void exportPng()} disabled={!data}><Download className="size-3.5" /> PNG</Button>
-        <Button size="sm" onClick={() => void exportIco()} disabled={!data}><Download className="size-3.5" /> ICO</Button>
         <Button size="sm" variant="primary" onClick={() => saveBrand.mutate()} disabled={!doc || saveBrand.isPending}><Save className="size-3.5" /> Save kit</Button>
       </div>
 
-      {/* Canvas + inspector */}
+      {/* Layers + canvas + inspector */}
       <div className="flex min-h-0 flex-1">
-        <div ref={scrollRef} className="relative flex-1 overflow-auto [background-image:conic-gradient(#00000008_0_25%,transparent_0_50%,#00000008_0_75%,transparent_0)] [background-size:20px_20px]">
+        {showLayers ? (
+          <aside aria-label="Layers" className="flex w-56 shrink-0 flex-col border-r border-line">
+            <div className="flex items-center justify-between px-2.5 py-2">
+              <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-dim"><Layers className="size-3.5" /> Layers</span>
+              <span className="text-[11px] tabular-nums text-faint">{doc?.items.length ?? 0}</span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
+              {ordered.length === 0 ? (
+                <p className="px-2 py-3 text-[12px] text-faint">No layers yet. Draw a shape or add text.</p>
+              ) : ordered.map(({ it, i }) => {
+                const active = it.id === selectedId;
+                return (
+                  <div
+                    key={it.id}
+                    draggable
+                    onDragStart={() => setLayerDragId(it.id)}
+                    onDragEnd={() => setLayerDragId(null)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => { e.preventDefault(); if (layerDragId && layerDragId !== it.id) reorder(layerDragId, i); setLayerDragId(null); }}
+                    onClick={() => setSelectedId(it.id)}
+                    className={cn(
+                      'group flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[12.5px]',
+                      active ? 'bg-accent/15 text-fg' : 'text-dim hover:bg-hover hover:text-fg',
+                      layerDragId === it.id && 'opacity-50',
+                    )}
+                  >
+                    <span className={cn('shrink-0', it.hidden ? 'text-faint' : 'text-faint')}><TypeIcon type={it.type} /></span>
+                    {renamingId === it.id ? (
+                      <input
+                        autoFocus
+                        value={renameText}
+                        onChange={(e) => setRenameText(e.currentTarget.value)}
+                        onBlur={() => { updateItem(it.id, { label: renameText.slice(0, 40) }); setRenamingId(null); }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') { e.preventDefault(); updateItem(it.id, { label: renameText.slice(0, 40) }); setRenamingId(null); }
+                          if (e.key === 'Escape') { e.preventDefault(); setRenamingId(null); }
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="min-w-0 flex-1 rounded border border-line-strong bg-sunken px-1 text-[12px] text-fg outline-none"
+                      />
+                    ) : (
+                      <span
+                        className={cn('min-w-0 flex-1 truncate', it.hidden && 'text-faint line-through')}
+                        onDoubleClick={(e) => { e.stopPropagation(); setRenamingId(it.id); setRenameText(it.label || layerLabel(it)); }}
+                        title="Double click to rename"
+                      >
+                        {layerLabel(it)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={it.hidden ? 'Show layer' : 'Hide layer'}
+                      onClick={(e) => { e.stopPropagation(); updateItem(it.id, { hidden: !it.hidden }); }}
+                      className={cn('shrink-0 rounded p-0.5 hover:bg-hover', it.hidden ? 'text-faint' : 'text-dim opacity-0 group-hover:opacity-100')}
+                    >
+                      {it.hidden ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={it.locked ? 'Unlock layer' : 'Lock layer'}
+                      onClick={(e) => { e.stopPropagation(); updateItem(it.id, { locked: !it.locked }); }}
+                      className={cn('shrink-0 rounded p-0.5 hover:bg-hover', it.locked ? 'text-accent' : 'text-faint opacity-0 group-hover:opacity-100')}
+                    >
+                      {it.locked ? <Lock className="size-3.5" /> : <LockOpen className="size-3.5" />}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+        ) : null}
+
+        {/* Canvas */}
+        <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto [background-image:conic-gradient(#00000008_0_25%,transparent_0_50%,#00000008_0_75%,transparent_0)] [background-size:20px_20px]">
           {doc ? (
             <div className="flex min-h-full min-w-full items-center justify-center p-10">
-              <svg
-                ref={svgRef}
-                width={doc.width * zoom}
-                height={doc.height * zoom}
-                viewBox={`0 0 ${doc.width} ${doc.height}`}
-                className="shadow-[0_0_0_1px_var(--line-strong),0_12px_40px_-16px_rgba(0,0,0,0.4)]"
-                onPointerDown={onCanvasPointerDown}
-              >
-                {doc.background ? <rect x={0} y={0} width={doc.width} height={doc.height} fill={doc.background} /> : <rect x={0} y={0} width={doc.width} height={doc.height} fill="#ffffff" />}
-                {displayDoc?.items.map((item) => (
-                  <ItemShape key={item.id} item={item} base={base} cursor={tool === 'select' ? 'move' : 'crosshair'} onPointerDown={(e) => onItemPointerDown(e, item)} />
-                ))}
-                {drawing && <ItemShape item={drawing} base={base} cursor="crosshair" />}
-                {selectedBbox && (
-                  <g>
-                    <rect x={selectedBbox.x - handle / 2} y={selectedBbox.y - handle / 2} width={selectedBbox.w + handle} height={selectedBbox.h + handle} fill="none" stroke={ACCENT} strokeWidth={1.5} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" pointerEvents="none" />
-                    {canResize && (
-                      <rect data-handle x={selectedBbox.x + selectedBbox.w - handle / 2} y={selectedBbox.y + selectedBbox.h - handle / 2} width={handle} height={handle} fill="#ffffff" stroke={ACCENT} strokeWidth={1.5} vectorEffect="non-scaling-stroke" style={{ cursor: 'nwse-resize' }} onPointerDown={onResizePointerDown} />
-                    )}
-                  </g>
-                )}
-              </svg>
+              <div className="relative" style={{ width: zoomW, height: zoomH }}>
+                <svg
+                  ref={svgRef}
+                  width={zoomW}
+                  height={zoomH}
+                  viewBox={`0 0 ${doc.width} ${doc.height}`}
+                  className="block shadow-[0_0_0_1px_var(--line-strong),0_12px_40px_-16px_rgba(0,0,0,0.4)]"
+                  onPointerDown={onCanvasPointerDown}
+                >
+                  {doc.background ? <rect x={0} y={0} width={doc.width} height={doc.height} fill={doc.background} /> : <rect x={0} y={0} width={doc.width} height={doc.height} fill="#ffffff" />}
+                  {displayDoc?.items.filter((it) => !it.hidden).map((item) => (
+                    <ItemShape key={item.id} item={item} base={base} cursor={tool === 'select' ? (item.locked ? 'default' : 'move') : 'crosshair'} onPointerDown={(e) => onItemPointerDown(e, item)} />
+                  ))}
+                  {drawing && <ItemShape item={drawing} base={base} cursor="crosshair" />}
+                </svg>
+
+                {showOverlay && selBox ? (
+                  <div className="pointer-events-none absolute inset-0">
+                    <div
+                      className="absolute border-[1.5px] border-[var(--accent)]"
+                      style={{ left: selBox.x * zoom, top: selBox.y * zoom, width: Math.max(1, selBox.w * zoom), height: Math.max(1, selBox.h * zoom) }}
+                    />
+                    {canResize && !selectedItem?.locked ? RESIZE_HANDLES.map((h) => (
+                      <div
+                        key={h.dir}
+                        role="presentation"
+                        onPointerDown={(e) => startResize(e, h.dir)}
+                        className="pointer-events-auto absolute size-2.5 rounded-[2px] border border-[var(--accent)] bg-white shadow-sm"
+                        style={{
+                          left: (selBox.x + selBox.w * h.fx) * zoom,
+                          top: (selBox.y + selBox.h * h.fy) * zoom,
+                          transform: 'translate(-50%, -50%)',
+                          cursor: h.cursor,
+                        }}
+                      />
+                    )) : null}
+                    <div
+                      className="pointer-events-auto absolute z-10 flex items-center gap-0.5 rounded-xl border border-line bg-panel p-1 shadow-lg shadow-black/20"
+                      style={{ left: (selBox.x + selBox.w / 2) * zoom, top: selBox.y * zoom - 46, transform: 'translateX(-50%)' }}
+                    >
+                      {(['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'] as AlignEdge[]).map((edge, idx) => (
+                        <Fragment key={edge}>
+                          {idx === 3 ? <span className="mx-0.5 h-4 w-px bg-line" /> : null}
+                          <Tip label={`Align ${edge}`}>
+                            <button
+                              type="button"
+                              aria-label={`Align ${edge}`}
+                              onClick={() => alignSelected(edge)}
+                              className="grid size-6 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"
+                            >
+                              <AlignGlyph edge={edge} />
+                            </button>
+                          </Tip>
+                        </Fragment>
+                      ))}
+                      <span className="mx-0.5 h-4 w-px bg-line" />
+                      <label title="Fill colour" className="relative grid size-6 cursor-pointer place-items-center rounded-md border border-line">
+                        <span className="size-3.5 rounded-sm" style={{ background: selectedItem?.fill ?? 'transparent' }} />
+                        <input
+                          type="color"
+                          value={/^#[0-9a-f]{6}$/i.test(selectedItem?.fill ?? '') ? selectedItem!.fill! : '#111111'}
+                          onChange={(e) => selectedItem && updateItem(selectedItem.id, { fill: e.currentTarget.value })}
+                          className="absolute inset-0 cursor-pointer opacity-0"
+                          aria-label="Fill colour"
+                        />
+                      </label>
+                      <span className="mx-0.5 h-4 w-px bg-line" />
+                      <Tip label="Duplicate"><button type="button" aria-label="Duplicate" onClick={duplicateSelected} className="grid size-6 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"><Copy className="size-3.5" /></button></Tip>
+                      <Tip label="Delete"><button type="button" aria-label="Delete" onClick={removeSelected} className="grid size-6 place-items-center rounded-md text-danger hover:bg-danger/10"><Trash2 className="size-3.5" /></button></Tip>
+                    </div>
+                    <div
+                      className="absolute rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white shadow-sm"
+                      style={{ left: (selBox.x + selBox.w / 2) * zoom, top: (selBox.y + selBox.h) * zoom + 6, transform: 'translateX(-50%)' }}
+                    >
+                      {Math.round(selBox.w)} × {Math.round(selBox.h)}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             </div>
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-dim">Loading canvas…</div>
@@ -525,93 +892,201 @@ export function LogoMaker({ convId }: { convId: string | null }) {
         </div>
 
         {/* Inspector */}
-        <aside className="flex w-64 shrink-0 flex-col gap-4 overflow-y-auto border-l border-line p-3">
+        <aside className="flex w-[268px] shrink-0 flex-col gap-2 overflow-y-auto border-l border-line p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[12.5px] font-medium text-dim">{selectedItem ? 'Selection' : 'Canvas'}</span>
+            {selectedItem ? (
+              <div className="flex items-center gap-1">
+                <Tip label="Duplicate"><button type="button" aria-label="Duplicate" onClick={duplicateSelected} className="grid size-6 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"><Copy className="size-3.5" /></button></Tip>
+                <Tip label="Delete"><button type="button" aria-label="Delete" onClick={removeSelected} className="grid size-6 place-items-center rounded-md text-danger hover:bg-danger/10"><Trash2 className="size-3.5" /></button></Tip>
+                <Tip label="Deselect"><button type="button" aria-label="Deselect" onClick={() => setSelectedId(null)} className="grid size-6 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"><X className="size-3.5" /></button></Tip>
+              </div>
+            ) : null}
+          </div>
+
           {selectedItem && form ? (
             <>
-              <div className="flex items-center justify-between">
-                <span className="text-[12.5px] font-medium text-dim">Shape</span>
-                <div className="flex gap-1">
-                  <Tip label="Duplicate">
-                    <button type="button" onClick={() => { const c = uid(); mutateOps.mutate([{ op: 'add', item: { ...form, id: c, x: round1(form.x + 16), y: round1(form.y + 16) } }]); setSelectedId(c); }} className="grid size-7 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"><Copy className="size-3.5" /></button>
-                  </Tip>
-                  <Tip label="Delete">
-                    <button type="button" onClick={() => { mutateOps.mutate([{ op: 'remove', id: form.id }]); setSelectedId(null); }} className="grid size-7 place-items-center rounded-md text-danger hover:bg-danger/10"><Trash2 className="size-3.5" /></button>
-                  </Tip>
+              <Section title="Selection" action={<span className="text-[11px] text-faint">{layerLabel(form)}</span>}>
+                {form.type === 'line' ? (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumField label="X1" value={form.x1 ?? 0} onChange={(n) => patchForm({ x1: n })} />
+                    <NumField label="Y1" value={form.y1 ?? 0} onChange={(n) => patchForm({ y1: n })} />
+                    <NumField label="X2" value={form.x2 ?? 0} onChange={(n) => patchForm({ x2: n })} />
+                    <NumField label="Y2" value={form.y2 ?? 0} onChange={(n) => patchForm({ y2: n })} />
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumField label="X" value={form.x} onChange={(n) => patchForm({ x: n })} />
+                    <NumField label="Y" value={form.y} onChange={(n) => patchForm({ y: n })} />
+                    {form.type !== 'text' ? (
+                      <>
+                        <NumField label="W" value={form.w ?? 0} min={1} onChange={(n) => patchForm({ w: Math.max(1, n) })} />
+                        <NumField label="H" value={form.h ?? 0} min={1} onChange={(n) => patchForm({ h: Math.max(1, n) })} />
+                      </>
+                    ) : (
+                      <>
+                        <NumField label="S" value={form.size ?? 48} min={4} onChange={(n) => patchForm({ size: Math.max(4, n) })} />
+                        <NumField label="Wt" value={form.weight ?? 500} onChange={(n) => patchForm({ weight: clamp(n, 100, 900) })} />
+                      </>
+                    )}
+                  </div>
+                )}
+                {form.type === 'rect' ? <NumField label="R" value={form.r ?? 0} min={0} onChange={(n) => patchForm({ r: Math.max(0, n) })} /> : null}
+                {form.type === 'text' ? (
+                  <>
+                    <FieldRow label="Text"><Input value={form.text ?? ''} onChange={(e) => patchForm({ text: e.currentTarget.value })} /></FieldRow>
+                    <FieldRow label="Font">
+                      <select value={form.font ?? doc?.fonts?.sans} onChange={(e) => patchForm({ font: e.currentTarget.value })} className="h-8 w-full rounded-[8px] border border-line-strong bg-sunken px-2 text-[12px] text-fg outline-none">
+                        {(doc?.fonts ? [doc.fonts.display, doc.fonts.sans, doc.fonts.mono] : ['system-ui']).filter((f, i, a) => a.indexOf(f) === i).map((f) => <option key={f} value={f}>{f}</option>)}
+                      </select>
+                    </FieldRow>
+                  </>
+                ) : null}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={ratioLock}
+                    onClick={() => setRatioLock((v) => !v)}
+                    className={cn('flex h-7 flex-1 items-center justify-center gap-1 rounded-[8px] border text-[11px]', ratioLock ? 'border-accent/50 bg-accent/15 text-accent' : 'border-line-strong text-dim hover:text-fg')}
+                  >
+                    <Lock className="size-3" /> Lock ratio
+                  </button>
+                  <button type="button" onClick={centerSelected} className="h-7 flex-1 rounded-[8px] border border-line-strong text-[11px] text-dim hover:text-fg">Center</button>
                 </div>
-              </div>
+                <div className="flex items-center gap-1">
+                  {(['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'] as AlignEdge[]).map((edge) => (
+                    <Tip key={edge} label={`Align ${edge}`}>
+                      <button type="button" aria-label={`Align ${edge}`} onClick={() => alignSelected(edge)} className="grid size-7 flex-1 place-items-center rounded-md border border-line-strong text-dim hover:bg-hover hover:text-fg">
+                        <AlignGlyph edge={edge} />
+                      </button>
+                    </Tip>
+                  ))}
+                </div>
+              </Section>
 
-              {form.type === 'line' ? (
+              {form.type !== 'image' ? (
                 <>
-                  <FieldRow label="X1"><Input type="number" value={form.x1 ?? 0} onChange={(e) => patchForm({ x1: Number(e.currentTarget.value) || 0 })} /></FieldRow>
-                  <FieldRow label="Y1"><Input type="number" value={form.y1 ?? 0} onChange={(e) => patchForm({ y1: Number(e.currentTarget.value) || 0 })} /></FieldRow>
-                  <FieldRow label="X2"><Input type="number" value={form.x2 ?? 0} onChange={(e) => patchForm({ x2: Number(e.currentTarget.value) || 0 })} /></FieldRow>
-                  <FieldRow label="Y2"><Input type="number" value={form.y2 ?? 0} onChange={(e) => patchForm({ y2: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+                  <Section title="Fill">
+                    <ColorRow label="Colour" value={form.fill ?? null} onChange={(v) => patchForm({ fill: v })} />
+                  </Section>
+                  <Section title="Stroke">
+                    <ColorRow label="Colour" value={form.stroke ?? null} onChange={(v) => patchForm({ stroke: v })} />
+                    <div className="flex items-center justify-between gap-2">
+                      <Label>Weight</Label>
+                      <input type="number" min={0} step={0.5} value={form.strokeWidth ?? 0} onChange={(e) => patchForm({ strokeWidth: Math.max(0, Number(e.currentTarget.value) || 0) })} className="h-8 w-20 rounded-[8px] border border-line-strong bg-sunken px-2 text-right text-[12px] tabular-nums text-fg outline-none" />
+                    </div>
+                  </Section>
                 </>
-              ) : (
-                <>
-                  <FieldRow label="X"><Input type="number" value={form.x} onChange={(e) => patchForm({ x: Number(e.currentTarget.value) || 0 })} /></FieldRow>
-                  <FieldRow label="Y"><Input type="number" value={form.y} onChange={(e) => patchForm({ y: Number(e.currentTarget.value) || 0 })} /></FieldRow>
-                  {form.type !== 'text' && (
-                    <>
-                      <FieldRow label="W"><Input type="number" value={form.w ?? 0} onChange={(e) => patchForm({ w: Math.max(1, Number(e.currentTarget.value) || 0) })} /></FieldRow>
-                      <FieldRow label="H"><Input type="number" value={form.h ?? 0} onChange={(e) => patchForm({ h: Math.max(1, Number(e.currentTarget.value) || 0) })} /></FieldRow>
-                    </>
-                  )}
-                  {form.type === 'rect' && <FieldRow label="Radius"><Input type="number" value={form.r ?? 0} onChange={(e) => patchForm({ r: Math.max(0, Number(e.currentTarget.value) || 0) })} /></FieldRow>}
-                </>
-              )}
+              ) : null}
 
-              {form.type === 'text' && (
-                <>
-                  <FieldRow label="Text"><Input value={form.text ?? ''} onChange={(e) => patchForm({ text: e.currentTarget.value })} /></FieldRow>
-                  <FieldRow label="Size"><Input type="number" value={form.size ?? 48} onChange={(e) => patchForm({ size: Math.max(4, Number(e.currentTarget.value) || 0) })} /></FieldRow>
-                  <FieldRow label="Weight">
-                    <select value={form.weight ?? 400} onChange={(e) => patchForm({ weight: Number(e.currentTarget.value) })} className="h-9 w-full rounded-[10px] border border-line-strong bg-sunken px-2 text-fg outline-none">
-                      {[300, 400, 500, 600, 700, 800].map((w) => <option key={w} value={w}>{w}</option>)}
-                    </select>
-                  </FieldRow>
-                  <FieldRow label="Font">
-                    <select value={form.font ?? doc?.fonts.sans} onChange={(e) => patchForm({ font: e.currentTarget.value })} className="h-9 w-full rounded-[10px] border border-line-strong bg-sunken px-2 text-fg outline-none">
-                      {(doc?.fonts ? [doc.fonts.display, doc.fonts.sans, doc.fonts.mono] : ['system-ui']).map((f) => <option key={f} value={f}>{f}</option>)}
-                    </select>
-                  </FieldRow>
-                </>
-              )}
-
-              {form.type !== 'image' && (
-                <>
-                  <ColorRow label="Fill" value={form.fill ?? null} onChange={(v) => patchForm({ fill: v })} />
-                  <ColorRow label="Stroke" value={form.stroke ?? null} onChange={(v) => patchForm({ stroke: v })} />
-                  <FieldRow label="Stroke width"><Input type="number" value={form.strokeWidth ?? 0} onChange={(e) => patchForm({ strokeWidth: Math.max(0, Number(e.currentTarget.value) || 0) })} /></FieldRow>
-                </>
-              )}
-
-              <FieldRow label="Opacity">
-                <input type="range" min={0} max={1} step={0.05} value={form.opacity} onChange={(e) => patchForm({ opacity: Number(e.currentTarget.value) })} className="w-full accent-[var(--accent)]" />
-              </FieldRow>
-              <FieldRow label="Rotate"><Input type="number" value={form.rotate} onChange={(e) => patchForm({ rotate: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+              <Section title="Layer">
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Opacity</Label>
+                  <div className="flex items-center gap-2">
+                    <input type="range" min={0} max={1} step={0.05} value={form.opacity} onChange={(e) => patchForm({ opacity: Number(e.currentTarget.value) })} className="w-28 accent-[var(--accent)]" />
+                    <span className="w-9 text-right text-[11px] tabular-nums text-dim">{Math.round(form.opacity * 100)}%</span>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Rotate</Label>
+                  <input type="number" step={1} value={form.rotate} onChange={(e) => patchForm({ rotate: Number(e.currentTarget.value) || 0 })} className="h-8 w-20 rounded-[8px] border border-line-strong bg-sunken px-2 text-right text-[12px] tabular-nums text-fg outline-none" />
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button type="button" aria-pressed={form.hidden} onClick={() => patchForm({ hidden: !form.hidden })} className={cn('flex h-7 items-center justify-center gap-1 rounded-[8px] border text-[11px]', form.hidden ? 'border-accent/50 bg-accent/15 text-accent' : 'border-line-strong text-dim hover:text-fg')}>
+                    {form.hidden ? <EyeOff className="size-3" /> : <Eye className="size-3" />} {form.hidden ? 'Hidden' : 'Visible'}
+                  </button>
+                  <button type="button" aria-pressed={form.locked} onClick={() => patchForm({ locked: !form.locked })} className={cn('flex h-7 items-center justify-center gap-1 rounded-[8px] border text-[11px]', form.locked ? 'border-accent/50 bg-accent/15 text-accent' : 'border-line-strong text-dim hover:text-fg')}>
+                    {form.locked ? <Lock className="size-3" /> : <LockOpen className="size-3" />} {form.locked ? 'Locked' : 'Unlocked'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button type="button" onClick={() => reorder(form.id, (doc?.items.length ?? 1) - 1)} className="h-7 rounded-[8px] border border-line-strong text-[11px] text-dim hover:text-fg">Bring to front</button>
+                  <button type="button" onClick={() => reorder(form.id, 0)} className="h-7 rounded-[8px] border border-line-strong text-[11px] text-dim hover:text-fg">Send to back</button>
+                </div>
+              </Section>
             </>
-          ) : (
-            <p className="text-xs leading-relaxed text-faint">Select a shape to edit it, or pick a tool and draw on the canvas. Upload a picture to trace or use it as the mark.</p>
-          )}
+          ) : null}
 
-          <div className="border-t border-line pt-3">
-            <span className="text-[12.5px] font-medium text-dim">Canvas</span>
-            <div className="mt-2 grid gap-2">
-              <FieldRow label="Name"><Input value={brandName} onChange={(e) => setBrandName(e.currentTarget.value)} /></FieldRow>
-              <FieldRow label="Width"><Input type="number" value={doc?.width ?? 512} onChange={(e) => mutateOps.mutate([{ op: 'set', width: clamp(Number(e.currentTarget.value) || 512, CANVAS_MIN, CANVAS_MAX) }])} /></FieldRow>
-              <FieldRow label="Height"><Input type="number" value={doc?.height ?? 512} onChange={(e) => mutateOps.mutate([{ op: 'set', height: clamp(Number(e.currentTarget.value) || 512, CANVAS_MIN, CANVAS_MAX) }])} /></FieldRow>
-              <div className="flex items-center gap-2">
-                <input type="color" value={doc?.background || '#ffffff'} onChange={(e) => mutateOps.mutate([{ op: 'set', background: e.currentTarget.value }])} className="h-7 w-8 cursor-pointer rounded border border-line bg-transparent p-0.5" />
-                <button type="button" onClick={() => mutateOps.mutate([{ op: 'set', background: null }])} className="text-xs text-dim hover:text-fg">Transparent</button>
-              </div>
+          <Section title="Canvas">
+            <div className="grid grid-cols-2 gap-1.5">
+              <NumField label="W" value={doc?.width ?? 512} min={CANVAS_MIN} onChange={(n) => commit([{ op: 'set', width: clamp(n || 512, CANVAS_MIN, CANVAS_MAX) }])} />
+              <NumField label="H" value={doc?.height ?? 512} min={CANVAS_MIN} onChange={(n) => commit([{ op: 'set', height: clamp(n || 512, CANVAS_MIN, CANVAS_MAX) }])} />
             </div>
-          </div>
+            <div className="flex items-center gap-2">
+              <input type="color" value={doc?.background || '#ffffff'} onChange={(e) => commit([{ op: 'set', background: e.currentTarget.value }])} className="h-7 w-8 cursor-pointer rounded border border-line bg-transparent p-0.5" />
+              <button type="button" onClick={() => commit([{ op: 'set', background: null }])} className="text-xs text-dim hover:text-fg">Transparent</button>
+            </div>
+            <FieldRow label="Brand name"><Input value={brandName} onChange={(e) => setBrandName(e.currentTarget.value)} /></FieldRow>
+          </Section>
+
+          <Section title="Export">
+            <div className="flex items-center justify-between gap-2">
+              <Label>Scale</Label>
+              <select value={exportScale} onChange={(e) => setExportScale(Number(e.currentTarget.value))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-sunken px-2 text-[12px] text-fg outline-none">
+                {[1, 2, 3, 4].map((s) => <option key={s} value={s}>{s}×</option>)}
+              </select>
+            </div>
+            <div className="text-[11px] text-faint">{(doc?.width ?? 0) * exportScale} × {(doc?.height ?? 0) * exportScale} px</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button size="sm" onClick={() => void exportPng()} disabled={!data}><Download className="size-3.5" /> PNG</Button>
+              <Button size="sm" onClick={exportSvg} disabled={!data}><Download className="size-3.5" /> SVG</Button>
+              <Button size="sm" onClick={() => void exportIco()} disabled={!data}><Download className="size-3.5" /> ICO</Button>
+              <Button size="sm" onClick={() => void exportSelection()} disabled={!selectedItem}><Download className="size-3.5" /> Selection</Button>
+            </div>
+          </Section>
 
           <p className="text-xs leading-relaxed text-faint">The agent can also edit this logo through chat. Ask it to draw, refine or generate a mark and the result lands on this canvas.</p>
         </aside>
       </div>
+
+      {/* Status bar */}
+      <div className="flex items-center gap-3 border-t border-line px-3 py-1 text-[11px] tabular-nums text-faint">
+        <span>{doc?.items.length ?? 0} layers</span>
+        {selBox ? (
+          <span className="text-dim">
+            X {Math.round(selBox.x)} · Y {Math.round(selBox.y)} · {Math.round(selBox.w)} × {Math.round(selBox.h)}
+          </span>
+        ) : null}
+        <span className="ml-auto flex items-center gap-1.5">
+          <span className={cn('size-1.5 rounded-full bg-[var(--accent)]', mutateOps.isPending && 'animate-pulse')} />
+          {mutateOps.isPending ? 'saving…' : 'synced'}
+        </span>
+        <span>{doc?.width ?? 0} × {doc?.height ?? 0}</span>
+        <span>{Math.round(zoom * 100)}%</span>
+      </div>
     </div>
+  );
+}
+
+function Section({ title, children, action, defaultOpen = true }: { title: string; children: React.ReactNode; action?: React.ReactNode; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className="border-b border-line pb-2.5">
+      <div className="flex items-center justify-between py-1">
+        <button type="button" onClick={() => setOpen((o) => !o)} className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-dim hover:text-fg">
+          <ChevronDown className={cn('size-3 transition-transform', !open && '-rotate-90')} />
+          {title}
+        </button>
+        {action}
+      </div>
+      {open ? <div className="grid gap-2 pt-0.5">{children}</div> : null}
+    </section>
+  );
+}
+
+function NumField({ label, value, onChange, min, step }: { label: string; value: number; onChange: (n: number) => void; min?: number; step?: number }) {
+  return (
+    <label className="flex h-8 items-center gap-1 rounded-[8px] border border-line-strong bg-sunken px-1.5 focus-within:border-accent/60">
+      <span className="w-4 shrink-0 text-[10px] uppercase text-faint">{label}</span>
+      <input
+        type="number"
+        value={Number.isFinite(value) ? round1(value) : 0}
+        min={min}
+        step={step ?? 1}
+        onChange={(e) => onChange(Number(e.currentTarget.value))}
+        className="w-full bg-transparent text-[12px] tabular-nums text-fg outline-none"
+      />
+    </label>
   );
 }
 
@@ -625,12 +1100,38 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
 }
 
 function ColorRow({ label, value, onChange }: { label: string; value: string | null; onChange: (v: string | null) => void }) {
+  const [text, setText] = useState(value ?? '');
+  useEffect(() => { setText(value ?? ''); }, [value]);
+  const commit = () => {
+    const s = text.trim();
+    if (/^#[0-9a-f]{3,8}$/i.test(s)) onChange(s.toLowerCase());
+    else if (/^(none|transparent)$/i.test(s)) onChange(null);
+    else setText(value ?? '');
+  };
   return (
     <div className="flex items-center justify-between gap-2">
       <Label>{label}</Label>
       <div className="flex items-center gap-1.5">
-        <input type="color" value={value ?? '#111111'} onChange={(e) => onChange(e.currentTarget.value)} className="h-7 w-8 cursor-pointer rounded border border-line bg-transparent p-0.5" />
-        <button type="button" onClick={() => onChange(null)} className={cn('rounded px-1.5 py-0.5 text-[11px]', value === null ? 'bg-accent/15 text-accent' : 'text-dim hover:text-fg')}>none</button>
+        <label className="relative h-7 w-7 cursor-pointer overflow-hidden rounded border border-line">
+          <span className="absolute inset-0" style={{ background: value ?? 'transparent' }} />
+          <input
+            type="color"
+            value={/^#[0-9a-f]{6}$/i.test(value ?? '') ? value! : '#111111'}
+            onChange={(e) => onChange(e.currentTarget.value)}
+            className="absolute inset-0 cursor-pointer opacity-0"
+            aria-label={`${label} colour`}
+          />
+        </label>
+        <input
+          value={text}
+          onChange={(e) => setText(e.currentTarget.value)}
+          onBlur={commit}
+          onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
+          placeholder="none"
+          aria-label={`${label} hex`}
+          className="h-7 w-20 rounded border border-line-strong bg-sunken px-1.5 text-[11px] tabular-nums text-fg outline-none"
+        />
+        <button type="button" onClick={() => onChange(null)} className={cn('rounded px-1 py-0.5 text-[10px]', value === null ? 'bg-accent/15 text-accent' : 'text-dim hover:text-fg')}>none</button>
       </div>
     </div>
   );

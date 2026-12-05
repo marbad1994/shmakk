@@ -2158,6 +2158,64 @@ test('webui design: versions snapshot only on change, restore works, artifact UR
   assert.match(d.ARTIFACT_CSP, /^sandbox /);
 }));
 
+test('webui design: pages can be renamed and deleted in place', () => withTempHome(() => {
+  const fs = require('fs'); const path = require('path');
+  const d = require('../src/webui/design');
+  const id = 'c_rename123456';
+  const dir = d.ensureDir(id);
+  fs.writeFileSync(path.join(dir, 'index.html'), '<h1>home</h1>');
+  fs.writeFileSync(path.join(dir, 'pricing.html'), '<h1>pricing</h1>');
+
+  // Renaming keeps the extension and stays in the same folder.
+  assert.strictEqual(d.rename(dir, 'pricing.html', 'plans'), 'plans.html');
+  assert.ok(fs.existsSync(path.join(dir, 'plans.html')));
+  assert.ok(!fs.existsSync(path.join(dir, 'pricing.html')));
+  // A name that already carries the extension is not doubled.
+  assert.strictEqual(d.rename(dir, 'plans.html', 'plans.html'), 'plans.html');
+  // Collisions and unsafe names are refused.
+  assert.strictEqual(d.rename(dir, 'plans.html', 'index'), null);
+  assert.strictEqual(d.rename(dir, 'plans.html', '../evil'), null);
+  assert.strictEqual(d.rename(dir, 'plans.html', '.hidden'), null);
+  assert.strictEqual(d.rename(dir, 'not-there.html', 'x'), null);
+
+  assert.deepStrictEqual(d.listFiles(dir).map((f) => f.path), ['index.html', 'plans.html']);
+  assert.strictEqual(d.remove(dir, 'plans.html'), true);
+  assert.ok(!fs.existsSync(path.join(dir, 'plans.html')));
+  assert.strictEqual(d.remove(dir, 'plans.html'), false);
+  assert.deepStrictEqual(d.listFiles(dir).map((f) => f.path), ['index.html']);
+}));
+
+{
+  const { normalizeDoc, applyOps, toSvg } = require('../src/webui/logo-doc');
+
+  test('logo-doc: reorder changes z-order, hidden items are not drawn, lock persists', () => {
+    const doc = normalizeDoc({
+      width: 100, height: 100,
+      items: [
+        { id: 'aaaaaa1', type: 'rect', x: 0, y: 0, w: 10, h: 10, fill: '#ff0000' },
+        { id: 'aaaaaa2', type: 'rect', x: 0, y: 0, w: 20, h: 20, fill: '#00ff00' },
+      ],
+    });
+    // Move the first (bottom) item to the top, then back to the bottom.
+    const up = applyOps(doc, [{ op: 'reorder', id: 'aaaaaa1', to: 1 }]).doc;
+    assert.deepStrictEqual(up.items.map((i) => i.id), ['aaaaaa2', 'aaaaaa1']);
+    const down = applyOps(up, [{ op: 'reorder', id: 'aaaaaa1', to: 0 }]).doc;
+    assert.deepStrictEqual(down.items.map((i) => i.id), ['aaaaaa1', 'aaaaaa2']);
+    // Out-of-range targets clamp instead of throwing.
+    const top = applyOps(down, [{ op: 'reorder', id: 'aaaaaa1', to: 999 }]).doc;
+    assert.deepStrictEqual(top.items.map((i) => i.id), ['aaaaaa2', 'aaaaaa1']);
+
+    // hidden and locked survive normalisation; hidden is dropped from the SVG.
+    const edited = applyOps(down, [{ op: 'update', id: 'aaaaaa1', patch: { hidden: true, locked: true } }]).doc;
+    const item = edited.items.find((i) => i.id === 'aaaaaa1');
+    assert.strictEqual(item.hidden, true);
+    assert.strictEqual(item.locked, true);
+    const svg = toSvg(edited);
+    assert.strictEqual((svg.match(/#ff0000/g) || []).length, 0); // the hidden fill is not painted
+    assert.strictEqual((svg.match(/#00ff00/g) || []).length, 1);
+  });
+}
+
 test('webui projects: instructions always apply; sibling chats appear only when context is shared', () => {
   const { buildContext } = require('../src/webui/projects');
   const conv = { id: 'c1' };
@@ -4868,6 +4926,33 @@ test('webui session-sync: terminal sessions are mirrored, then adopted on send',
         '<!-- Captured from https://example.com/ on 2023-11-14T22:15:00.000Z -->\n<p>again</p>',
       );
       assert.strictEqual(capture.slugify('https://www.notion.so/Design-System-abc123'), 'design-system-abc123');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('page-capture: rename and remove move the thumbnail and record with the page', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shmakk-capture-'));
+    try {
+      capture.save(dir, { url: 'https://example.com/', title: 'Home', at: 1700000250000, html: '<p>home</p>' });
+      const file = capture.save(dir, {
+        url: 'https://example.com/pricing', title: 'Pricing', at: 1700000300000,
+        html: '<p>pricing</p>', shot: Buffer.from('fake-png'),
+      });
+      assert.strictEqual(file, 'pricing.html');
+      assert.strictEqual(capture.rename(dir, 'pricing.html', 'plans'), 'plans.html');
+      assert.ok(fs.existsSync(path.join(dir, 'plans.html')));
+      assert.ok(fs.existsSync(path.join(dir, 'plans.png')));
+      assert.ok(!fs.existsSync(path.join(dir, 'pricing.png')));
+      const plans = capture.list(dir).pages.find((p) => p.file === 'plans.html');
+      assert.ok(plans);
+      assert.strictEqual(plans.shot, 'plans.png');
+      assert.strictEqual(plans.title, 'Pricing'); // the title survives the file rename
+      assert.strictEqual(capture.remove(dir, 'plans.html'), true);
+      assert.ok(!fs.existsSync(path.join(dir, 'plans.html')));
+      assert.ok(!fs.existsSync(path.join(dir, 'plans.png')));
+      assert.strictEqual(capture.list(dir).pages.some((p) => p.file === 'plans.html'), false);
+      assert.strictEqual(capture.remove(dir, 'plans.html'), false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

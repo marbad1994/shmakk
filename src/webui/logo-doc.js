@@ -79,6 +79,10 @@ function normalizeItem(raw, fallbackType) {
     opacity: clamp(raw.opacity, 0, 1, 1),
     rotate: clamp(raw.rotate, -360, 360, 0),
     label: str(raw.label, 40, ''),
+    // Layer state from the layers panel: hidden items stay in the document but
+    // are not drawn or exported; locked items can be seen but not edited.
+    hidden: raw.hidden === true,
+    locked: raw.locked === true,
   };
 
   if (type === 'text') {
@@ -207,6 +211,7 @@ function transformOf(item) {
 }
 
 function itemToSvg(item) {
+  if (item.hidden) return ''; // visible in the panel, never in the art
   const paint = { fill: item.fill, stroke: item.stroke, 'stroke-width': item.strokeWidth || null };
   const shared = { opacity: item.opacity === 1 ? null : item.opacity, transform: transformOf(item) || null };
   switch (item.type) {
@@ -278,6 +283,18 @@ function applyOps(doc, ops) {
       const at = cur.items.findIndex((it) => it.id === String(op.id || ''));
       if (at < 0) throw new Error(`no item ${op.id}`);
       cur.items.splice(at, 1);
+      continue;
+    }
+    if (kind === 'reorder') {
+      // Z-order: items later in the array paint on top. `to` is the new index
+      // after the item is lifted out (0 = bottom, items.length = top).
+      const at = cur.items.findIndex((it) => it.id === String(op.id || ''));
+      if (at < 0) throw new Error(`no item ${op.id}`);
+      const [item] = cur.items.splice(at, 1);
+      const raw = Number(op.to);
+      const to = Number.isFinite(raw) ? Math.min(cur.items.length, Math.max(0, Math.round(raw))) : cur.items.length;
+      cur.items.splice(to, 0, item);
+      touched.push(item.id);
       continue;
     }
     if (kind === 'text') {
