@@ -4791,6 +4791,64 @@ test('webui session-sync: terminal sessions are mirrored, then adopted on send',
   }
 }
 
+// ── page-capture ───────────────────────────────────────────────────────────
+{
+  const path = require('path');
+  const os = require('os');
+  const capture = require('../src/webui/page-capture');
+
+  test('page-capture: private and loopback addresses are refused', () => {
+    for (const a of ['127.0.0.1', '10.1.2.3', '192.168.1.20', '172.16.0.9', '169.254.1.1', '::1', '::ffff:172.20.0.5', 'fd12::1', 'fe80::1']) {
+      assert.strictEqual(capture.isPrivateAddress(a), true, `${a} should be private`);
+    }
+    for (const a of ['8.8.8.8', '1.1.1.1', '2606:4700::1111']) {
+      assert.strictEqual(capture.isPrivateAddress(a), false, `${a} should be public`);
+    }
+    // Anything that is not an address at all fails closed: the caller must
+    // resolve a hostname first, never assume it points somewhere public.
+    assert.strictEqual(capture.isPrivateAddress('example.com'), true);
+  });
+
+  test('page-capture: only http and https pages are accepted', () => {
+    assert.strictEqual(capture.parseTarget('https://example.com/a?b=1#top').href, 'https://example.com/a?b=1');
+    assert.strictEqual(capture.parseTarget('example.com').href, 'https://example.com/');
+    assert.throws(() => capture.parseTarget('file:///etc/passwd'), /Only http and https/);
+    assert.throws(() => capture.parseTarget('javascript:alert(1)'), /Only http and https/);
+    assert.throws(() => capture.parseTarget('https://user:pw@example.com'), /user name and password/);
+    assert.throws(() => capture.parseTarget('not a url'), /does not look like a web address/);
+  });
+
+  test('page-capture: the first page becomes index.html and later pages keep their name', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shmakk-capture-'));
+    try {
+      const first = capture.save(dir, {
+        url: 'https://example.com/',
+        title: 'Example Domain',
+        at: 1700000000000,
+        html: '<!doctype html><title>Example Domain</title><body>hi</body>',
+      });
+      assert.strictEqual(first, 'index.html');
+      // Capturing the same page again refreshes it instead of adding a copy.
+      assert.strictEqual(capture.save(dir, { url: 'https://example.com/', title: 'Example Domain', at: 1700000100000, html: '<p>again</p>' }), 'index.html');
+      assert.strictEqual(capture.save(dir, { url: 'https://example.com/pricing', title: 'Pricing', at: 1700000200000, html: '<p>pricing</p>' }), 'pricing.html');
+      const { pages } = capture.list(dir);
+      assert.deepStrictEqual(pages.map((p) => p.file), ['index.html', 'pricing.html']);
+      assert.strictEqual(pages[1].title, 'Pricing');
+      assert.strictEqual(pages[1].url, 'https://example.com/pricing');
+      assert.strictEqual(pages[1].at, 1700000200000);
+      // Recapturing refreshed the file, note and all: the page is the last
+      // version of it, not a pile of copies.
+      assert.strictEqual(
+        fs.readFileSync(path.join(dir, 'index.html'), 'utf8'),
+        '<!-- Captured from https://example.com/ on 2023-11-14T22:15:00.000Z -->\n<p>again</p>',
+      );
+      assert.strictEqual(capture.slugify('https://www.notion.so/Design-System-abc123'), 'design-system-abc123');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 (async () => {
   let pass = 0, fail = 0;
   for (const { name, fn } of tests) {

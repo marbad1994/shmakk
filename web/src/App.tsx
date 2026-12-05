@@ -16,6 +16,7 @@ import { FolderPicker } from '@/components/layout/FolderPicker';
 import { PANES, RightDock } from '@/components/layout/RightDock';
 import { ChatView } from '@/components/chat/ChatView';
 import { DesignRail } from '@/components/design/DesignRail';
+import { CapturePage } from '@/components/design/CapturePage';
 import { HeaderSlotContext } from '@/components/layout/header-slot';
 
 // Secondary screens and the terminal (xterm) load on demand.
@@ -220,6 +221,7 @@ export function App() {
       </div>
 
       <CommandPalette />
+      <CapturePage />
       <FolderPicker />
       <Suspense fallback={null}><Show2Plan /></Suspense>
       <Suspense fallback={null}><RecordingBar /></Suspense>

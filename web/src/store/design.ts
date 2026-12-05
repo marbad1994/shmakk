@@ -57,6 +57,8 @@ interface DesignState {
   // Version shown in the preview, or null for the working copy. Shared so the
   // history pane can open a step in the studio.
   previewVersion: number | null;
+  // The "capture a page from a URL" dialog, opened from the design rail.
+  captureOpen: boolean;
   setSplit(w: number, opts?: { persist?: boolean; total?: number }): void;
   setChatHidden(hidden: boolean): void;
   toggleChat(): void;
@@ -64,6 +66,7 @@ interface DesignState {
   setPane(pane: DesignPane): void;
   setLayout(mode: LayoutMode): void;
   setPreviewVersion(version: number | null): void;
+  setCaptureOpen(open: boolean): void;
 }
 
 export const useDesign = create<DesignState>((set, get) => ({
@@ -73,6 +76,7 @@ export const useDesign = create<DesignState>((set, get) => ({
   pane: read(PANE_KEY, PANES, 'preview'),
   layout: read(LAYOUT_KEY, LAYOUTS, 'off'),
   previewVersion: null,
+  captureOpen: false,
   setSplit(w, opts) {
     const next = clampSplit(w, opts?.total);
     set({ split: next });
@@ -103,5 +107,8 @@ export const useDesign = create<DesignState>((set, get) => ({
   },
   setPreviewVersion(version) {
     set({ previewVersion: version });
+  },
+  setCaptureOpen(open) {
+    set({ captureOpen: open });
   },
 }));

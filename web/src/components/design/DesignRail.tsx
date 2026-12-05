@@ -1,4 +1,4 @@
-import { Frame, GitCompareArrows, History, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
+import { Frame, GitCompareArrows, Globe, History, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useDesign, type DesignPane } from '@/store/design';
@@ -19,6 +19,7 @@ export function DesignRail() {
   const toggleSidebar = useApp((s) => s.toggleSidebar);
   const pane = useDesign((s) => s.pane);
   const setPane = useDesign((s) => s.setPane);
+  const setCaptureOpen = useDesign((s) => s.setCaptureOpen);
 
   const open = (target: DesignPane) => {
     if (view !== 'chat') setView('chat');
@@ -47,6 +48,11 @@ export function DesignRail() {
       <Tip label="Version control">
         <button type="button" aria-label="Version control" aria-pressed={view === 'chat' && pane === 'history'} onClick={() => open('history')} className={cn(item, view === 'chat' && pane === 'history' && on)}>
           <History />
+        </button>
+      </Tip>
+      <Tip label="Capture a page">
+        <button type="button" aria-label="Capture a page" onClick={() => setCaptureOpen(true)} className={item}>
+          <Globe />
         </button>
       </Tip>
       <Tip label="Logo maker">

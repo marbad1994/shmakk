@@ -27,6 +27,7 @@ const { workspaceWarning } = require('../safety');
 const terminal = require('./terminal');
 const { createGitHub, GitHubError } = require('./github');
 const design = require('./design');
+const pageCapture = require('./page-capture');
 const studio = require('./design-studio');
 const { AutomationError } = require('./automations');
 const store = require('./store');
@@ -1264,7 +1265,7 @@ function createApi(app) {
   add('GET', '/api/design/:id', ({ params }) => {
     const conv = designConv(params.id);
     const dir = design.ensureDir(conv.id);
-    return { base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`, dir, files: design.listFiles(dir), versions: design.listVersions(dir) };
+    return { base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`, dir, files: design.listFiles(dir), versions: design.listVersions(dir), captures: pageCapture.list(dir).pages };
   });
   add('GET', '/api/design/:id/file', ({ params, query }) => {
     const conv = designConv(params.id);
@@ -1301,6 +1302,36 @@ function createApi(app) {
     const v = design.snapshot(design.ensureDir(conv.id), 'edited in the canvas', 'you');
     if (v) app.broadcast({ t: 'design.changed', convId: conv.id });
     return { ok: true, version: v && v.n };
+  });
+
+  // Capture a live page into a design. Without a conversation it starts a new
+  // design named after the page; with one it adds another page to it, which is
+  // how a flow gets collected screen by screen.
+  add('POST', '/api/design-capture', async ({ body }) => {
+    const url = String((body && body.url) || '').trim();
+    if (!url) throw new HttpError(400, 'Paste a web address first');
+    let conv = body && body.convId ? designConv(String(body.convId)) : null;
+    if (conv && conv.run) throw new HttpError(409, 'wait for the current run to finish');
+
+    // Capture before touching anything: a page that cannot be fetched should
+    // not leave an empty design behind.
+    let page;
+    try {
+      page = await pageCapture.capture(url);
+    } catch (e) {
+      throw new HttpError(e.status || 502, e.message);
+    }
+
+    let created = false;
+    if (!conv) {
+      conv = app.chat.create({ mode: 'design', title: page.title || url });
+      created = true;
+    }
+    const dir = design.ensureDir(conv.id);
+    const file = pageCapture.save(dir, page);
+    try { design.snapshot(dir, `captured ${page.url}`, 'you'); } catch { /* a failed snapshot is not a failed capture */ }
+    app.broadcast({ t: 'design.changed', convId: conv.id });
+    return { convId: conv.id, created, file, url: page.url, title: page.title, pages: pageCapture.list(dir).pages };
   });
 
   // ── compare view ────────────────────────────────────────────────────────
