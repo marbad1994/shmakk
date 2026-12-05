@@ -361,6 +361,33 @@ const test = (name, fn) => tests.push({ name, fn });
     err.status = 400;
     assert.strictEqual(llmTest.isImageUrlSchemaError(err), true);
   });
+
+  test('llm: a non-tool message inside a tool block is moved behind it', () => {
+    const { repairToolPairs } = require('../src/llm');
+    const call = (id) => ({ id, type: 'function', function: { name: 'read_file', arguments: '{}' } });
+    const history = [
+      { role: 'assistant', content: null, tool_calls: [call('a'), call('b')] },
+      { role: 'tool', tool_call_id: 'a', content: 'ok' },
+      { role: 'user', content: '[Images returned by read_file]' },
+      { role: 'tool', tool_call_id: 'b', content: 'ok' },
+      { role: 'assistant', content: 'done' },
+    ];
+    assert.deepStrictEqual(
+      repairToolPairs(history).map((m) => `${m.role}:${m.tool_call_id || ''}`),
+      ['assistant:', 'tool:a', 'tool:b', 'user:', 'assistant:'],
+    );
+  });
+
+  test('llm: an unanswered tool call gets a placeholder result', () => {
+    const { repairToolPairs } = require('../src/llm');
+    const history = [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'x', type: 'function', function: { name: 'run', arguments: '{}' } }] },
+      { role: 'user', content: 'hi' },
+    ];
+    const repaired = repairToolPairs(history);
+    assert.deepStrictEqual(repaired.map((m) => m.role), ['assistant', 'tool', 'user']);
+    assert.strictEqual(repaired[1].tool_call_id, 'x');
+  });
 }
 
 // ── agent fallback tools ───────────────────────────────────────────────────

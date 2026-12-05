@@ -17,7 +17,7 @@ const { setMaxListeners } = require('events');
 const { correct } = require('../correction');
 const { runAgent, clearTaskJournal, summarizeToolResult } = require('../agent');
 const { TOOLS, dispatchTool } = require('../tools');
-const { makeClientForModel, modelFor, userContentWithImages, stripImageBlocks, getReasoningOptions } = require('../llm');
+const { makeClientForModel, modelFor, userContentWithImages, stripImageBlocks, repairToolPairs, getReasoningOptions } = require('../llm');
 const { renderMemoryForPrompt } = require('../memory');
 const design = require('./design');
 const { buildContext } = require('./projects');
@@ -73,10 +73,13 @@ function stripAnsi(s) {
 }
 
 function trimHistory(history) {
-  if (history.length <= HISTORY_MAX_ENTRIES) return history;
-  let cut = history.length - HISTORY_MAX_ENTRIES;
-  while (cut > 0 && history[cut].role === 'tool') cut--;
-  return history.slice(cut);
+  // Repair first: older versions could persist an image turn in the middle of
+  // a tool block, which providers reject on the next request.
+  const repaired = repairToolPairs(history);
+  if (repaired.length <= HISTORY_MAX_ENTRIES) return repaired;
+  let cut = repaired.length - HISTORY_MAX_ENTRIES;
+  while (cut > 0 && repaired[cut].role === 'tool') cut--;
+  return repaired.slice(cut);
 }
 
 // Did the user explicitly ask for a file to be kept as an artefact?

@@ -567,6 +567,13 @@ async function runAgent({ input, roots, glossary, confirmTool, write, signal, hi
     // Text that accompanied tool calls ("I'll read the config first…") is
     // only surfaced to structured front-ends; the terminal stays quiet.
     if (emit && content) emit({ type: 'message', content, interim: true });
+    // Vision follow-ups are collected here and appended after the whole round.
+    // Providers reject a tool_calls message whose tool results are interrupted
+    // by any other role ("insufficient tool messages following tool_calls
+    // message"), so a round with two calls where one returns an image used to
+    // produce tool(call_1), user(images), tool(call_2) and fail the next request.
+    const visionFollowUps = [];
+    const answeredToolIds = new Set();
     for (const c of normalizedToolCalls) {
       let args = {};
       try { args = JSON.parse(c.function.arguments || '{}'); } catch {}
@@ -637,8 +644,9 @@ async function runAgent({ input, roots, glossary, confirmTool, write, signal, hi
         }
       }
       messages.push({ role: 'tool', tool_call_id: c.id, content: toolContent.slice(0, 8000) });
+      answeredToolIds.add(c.id);
       if (toolImages.length > 0 && supportsVision()) {
-        messages.push({
+        visionFollowUps.push({
           role: 'user',
           content: imageBlocks(
             `[Images returned by ${c.function.name}${toolImages.some((img) => img.truncated) ? ' (some truncated to ~2MB base64)' : ''}]`,
@@ -648,8 +656,17 @@ async function runAgent({ input, roots, glossary, confirmTool, write, signal, hi
       }
       producedAnything = true;
       persistJournal('running');
-      if (signal && signal.aborted) return historyOut();
+      if (signal && signal.aborted) {
+        // Answer the calls this round never dispatched, so the saved history
+        // stays a valid tool_call/tool pairing for the next turn.
+        for (const rest of normalizedToolCalls) {
+          if (answeredToolIds.has(rest.id)) continue;
+          messages.push({ role: 'tool', tool_call_id: rest.id, content: 'aborted: not executed' });
+        }
+        return historyOut();
+      }
     }
+    for (const m of visionFollowUps) messages.push(m);
 
     // Print batched read summary if any
     if (silentReads.length && !emit) {

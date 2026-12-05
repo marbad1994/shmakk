@@ -9,7 +9,7 @@ const { route: routeToSpecialist } = require('./coordinator');
 const { shouldPlan, generatePlan, formatPlan, savePlan, clearPlan } = require('./planner');
 const { clearIndex } = require('./workspace-index');
 const { loadGlossary } = require('./glossary');
-const { isConfigured } = require('./llm');
+const { isConfigured, repairToolPairs } = require('./llm');
 const { makePrompter, makeLinePrompter, decisionBanner } = require('./review');
 const { workspaceWarning } = require('./safety');
 const { createMCPManager } = require('./mcp-client');
@@ -71,12 +71,15 @@ function dim(text, enabled) {
 }
 
 function trimHistory(history) {
-  if (history.length <= HISTORY_MAX_ENTRIES) return history;
+  // Repair first: older versions could persist an image turn in the middle of
+  // a tool block, which providers reject on the next request.
+  const repaired = repairToolPairs(history);
+  if (repaired.length <= HISTORY_MAX_ENTRIES) return repaired;
   // Drop oldest, but keep tool_call/tool pairs intact: walk from the end
   // and stop at HISTORY_MAX_ENTRIES boundary that doesn't split a pair.
-  let cut = history.length - HISTORY_MAX_ENTRIES;
-  while (cut > 0 && history[cut].role === 'tool') cut--;
-  return history.slice(cut);
+  let cut = repaired.length - HISTORY_MAX_ENTRIES;
+  while (cut > 0 && repaired[cut].role === 'tool') cut--;
+  return repaired.slice(cut);
 }
 
 // Returns a confirmTool fn for the agent.

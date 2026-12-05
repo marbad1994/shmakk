@@ -1283,8 +1283,49 @@ function stripImageBlocks(messages) {
   });
 }
 
+// Make a transcript legal for OpenAI-compatible providers: every assistant
+// message with tool_calls must be followed immediately by one tool message per
+// call id. Anything that slipped in between (typically a user turn carrying
+// images) is moved behind the whole tool block, and calls with no result get a
+// placeholder so the round is complete. Safe to run on any history, so it also
+// repairs conversations saved by older versions.
+function repairToolPairs(messages) {
+  if (!Array.isArray(messages)) return messages;
+  const out = [];
+  let i = 0;
+  while (i < messages.length) {
+    const m = messages[i];
+    const calls = m && m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length
+      ? m.tool_calls.filter((c) => c && c.id)
+      : [];
+    out.push(m);
+    i += 1;
+    if (!calls.length) continue;
+    const pending = new Set(calls.map((c) => c.id));
+    const deferred = [];
+    while (i < messages.length) {
+      const n = messages[i];
+      if (!n) { i += 1; continue; }
+      if (n.role === 'tool') {
+        if (!pending.has(n.tool_call_id)) break; // result of an older round
+        out.push(n);
+        pending.delete(n.tool_call_id);
+        i += 1;
+        continue;
+      }
+      if (!pending.size) break;
+      deferred.push(n);
+      i += 1;
+    }
+    for (const id of pending) out.push({ role: 'tool', tool_call_id: id, content: 'missing tool result' });
+    for (const d of deferred) out.push(d);
+  }
+  return out;
+}
+
 module.exports = {
   makeClient,
+  repairToolPairs,
   makeClientForEndpoint,
   makeClientForModel,
   modelFor,
