@@ -16,6 +16,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ElementEditor, type Selection, type SelectedDetail } from './ElementEditor';
 import { LayerPanel, type LayerNode, type LayerWhere } from './LayerPanel';
+import { DesignCanvasBridge } from '@/components/design/DesignCanvasBridge';
 
 interface DesignData {
   base: string; dir: string;
@@ -52,6 +53,9 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const [showCode, setShowCode] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [editMode, setEditMode] = useState(false);
+  // Bumped when an undo or redo has been written to the file: the frame is
+  // sandboxed, so a whole document can only be put back by loading it again.
+  const [reload, setReload] = useState(0);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [tree, setTree] = useState<LayerNode | null>(null);
   const [showLayers, setShowLayers] = useState(true);
@@ -60,6 +64,8 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const slot = useHeaderSlot();
   const layout = useDesign((s) => s.layout);
   const setLayout = useDesign((s) => s.setLayout);
+  const insert = useDesign((s) => s.insert);
+  const clearInsert = useDesign((s) => s.clearInsert);
 
   useEffect(() => { setFile(null); setVersion(null); setShowCode(false); setEditMode(false); setSelection(null); setTree(null); }, [convId]);
   const pages = useMemo(() => {
@@ -68,7 +74,7 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
     return (data.versions.find((v) => v.n === version)?.files || []).filter((p) => /\.(html?|svg)$/i.test(p));
   }, [data, version]);
   const current = file && pages.includes(file) ? file : pages[0] ?? null;
-  const src = data && current ? `${data.base}${version === null ? '' : `.versions/${version}/`}${current}?v=${tick}` : null;
+  const src = data && current ? `${data.base}${version === null ? '' : `.versions/${version}/`}${current}?v=${tick}&r=${reload}` : null;
   const frameSrc = src && editMode ? `${src}&inspect=1` : src;
 
   const code = useQuery({
@@ -102,6 +108,30 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
     }, 120);
   }, []);
 
+  // A component from the library arrives as a request in the store; the canvas
+  // may be showing another pane, or still loading, so park it until the
+  // inspector says it is ready.
+  const pendingRef = useRef<string | null>(null);
+  const readyRef = useRef(false);
+  const flushRef = useRef<() => void>(() => {});
+  flushRef.current = () => {
+    const html = pendingRef.current;
+    if (!html) return;
+    pendingRef.current = null;
+    postFrame({ type: 'insert', markup: html });
+    clearInsert();
+  };
+
+  useEffect(() => {
+    if (!insert) return;
+    pendingRef.current = insert.html;
+    // Inserting needs the working copy and the canvas editor: a version view
+    // and edit mode are both closed first, which reloads the frame.
+    if (version !== null) { setVersion(null); return; }
+    if (!editMode) { setEditMode(true); return; }
+    if (readyRef.current) flushRef.current();
+  }, [insert, editMode, version, setVersion]);
+
   // Refs so the message listener (bound once) always sees the latest values.
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -119,6 +149,7 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         return;
       }
       if (d.type === 'ready' || d.type === 'mode') {
+        if (d.type === 'ready') { readyRef.current = true; flushRef.current(); }
         askTree();
         return;
       }
@@ -132,6 +163,10 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
       } else if (d.type === 'cleared') {
         setSelection(null);
       } else if (d.type === 'updated' && typeof d.html === 'string') {
+        const p = currentRef.current;
+        if (p) saveRef.current({ path: p, content: d.html });
+        askTree();
+      } else if (d.type === 'inserted' && typeof d.html === 'string') {
         const p = currentRef.current;
         if (p) saveRef.current({ path: p, content: d.html });
         askTree();
@@ -293,6 +328,9 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
                 className={cn('size-full border-0 bg-white', WIDTH[device] && 'rounded-xl shadow-pop ring-1 ring-line')} />
             </div>
           )}
+          {/* Undo history and the Ctrl+Z / Ctrl+Shift+Z keys for this canvas.
+              Renders nothing; it only listens to the frame. */}
+          <DesignCanvasBridge convId={convId} path={current} enabled={editMode && !showCode && !!current} frameRef={frameRef} postFrame={postFrame} onReload={() => setReload((n) => n + 1)} />
         </div>
       </div>
 

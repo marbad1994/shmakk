@@ -7,7 +7,7 @@ import { create } from 'zustand';
 // divider, the design rail (the thin sidebar that replaces the normal one) and
 // the preview toolbar. Everything is remembered per browser.
 
-export type DesignPane = 'preview' | 'captures' | 'compare' | 'history' | 'logo' | 'system';
+export type DesignPane = 'preview' | 'captures' | 'compare' | 'history' | 'logo' | 'system' | 'components';
 export type LayoutMode = 'off' | 'snap' | 'free';
 
 const SPLIT_KEY = 'shmakk.designSplit';
@@ -21,7 +21,7 @@ export const SPLIT_DEFAULT = 460;
 // The preview never gets narrower than this, however far the divider moves.
 const PREVIEW_MIN = 320;
 
-const PANES: DesignPane[] = ['preview', 'captures', 'compare', 'history', 'logo', 'system'];
+const PANES: DesignPane[] = ['preview', 'captures', 'compare', 'history', 'logo', 'system', 'components'];
 const LAYOUTS: LayoutMode[] = ['off', 'snap', 'free'];
 
 function read<T>(key: string, allowed: T[], fallback: T): T {
@@ -68,6 +68,13 @@ interface DesignState {
   setLayout(mode: LayoutMode): void;
   setPreviewVersion(version: number | null): void;
   setActiveFile(path: string | null): void;
+  // A component waiting to be dropped into the page. The library sets it and
+  // switches to the studio, which consumes it once the canvas is ready: the
+  // library pane and the canvas are never mounted at the same time, so the
+  // request has to survive the switch.
+  insert: { html: string; nonce: number } | null;
+  requestInsert(html: string): void;
+  clearInsert(): void;
 }
 
 export const useDesign = create<DesignState>((set, get) => ({
@@ -78,6 +85,7 @@ export const useDesign = create<DesignState>((set, get) => ({
   layout: read(LAYOUT_KEY, LAYOUTS, 'off'),
   previewVersion: null,
   activeFile: null,
+  insert: null,
   setSplit(w, opts) {
     const next = clampSplit(w, opts?.total);
     set({ split: next });
@@ -111,5 +119,11 @@ export const useDesign = create<DesignState>((set, get) => ({
   },
   setActiveFile(path) {
     set({ activeFile: path });
+  },
+  requestInsert(html) {
+    set({ insert: { html, nonce: Date.now() } });
+  },
+  clearInsert() {
+    set({ insert: null });
   },
 }));

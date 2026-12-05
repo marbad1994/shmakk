@@ -16,6 +16,7 @@ import { VersionHistory } from './VersionHistory';
 import { FloatingChatPanel } from './FloatingChatPanel';
 import { LogoMaker } from '@/components/design/LogoMaker';
 import { DesignSystem } from '@/components/design/DesignSystem';
+import { ComponentsPane } from '@/components/design/ComponentsPane';
 import { useIsMobile } from '@/hooks/useMobile';
 import { Segmented } from '@/components/ui/misc';
 import { SPLIT_DEFAULT, SPLIT_MAX, SPLIT_MIN, useDesign } from '@/store/design';
@@ -156,7 +157,7 @@ export function ChatView() {
   // only affordance that needs to stay, and it goes with the chat.
   const workspace = (
     <div className={cn('relative min-h-0 min-w-0 flex-1', mobile && mobileTab !== 'workspace' && 'hidden')}>
-      {pane === 'captures' ? <CapturesView convId={activeId} /> : pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} running={running} /> : pane === 'history' ? <VersionHistory convId={activeId} running={running} /> : pane === 'compare' ? <CompareView convId={activeId} running={running} /> : <DesignPreview convId={activeId} running={running} />}
+      {pane === 'captures' ? <CapturesView convId={activeId} /> : pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'components' ? <ComponentsPane convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} running={running} /> : pane === 'history' ? <VersionHistory convId={activeId} running={running} /> : pane === 'compare' ? <CompareView convId={activeId} running={running} /> : <DesignPreview convId={activeId} running={running} />}
     </div>
   );
 
@@ -168,7 +169,7 @@ export function ChatView() {
             label="Pane"
             value={mobileTab}
             onChange={setMobileTab}
-            options={[{ value: 'chat', label: 'chat' }, { value: 'workspace', label: pane === 'preview' ? 'preview' : pane === 'captures' ? 'captures' : pane === 'logo' ? 'logo' : pane === 'compare' ? 'compare' : pane === 'history' ? 'history' : 'system' }]}
+            options={[{ value: 'chat', label: 'chat' }, { value: 'workspace', label: pane === 'preview' ? 'preview' : pane === 'captures' ? 'captures' : pane === 'logo' ? 'logo' : pane === 'compare' ? 'compare' : pane === 'history' ? 'history' : pane === 'components' ? 'components' : 'system' }]}
           />
         </div>
       ) : null}

@@ -554,7 +554,49 @@ const INSPECTOR_JS = `(function () {
       post({ type: 'updated', ok: true, id: uid(el), html: serialize() });
       return;
     }
+    if (msg.type === 'insert') {
+      // A saved component dropped in from the library: it lands inside the
+      // selected container, after an inline selection, or at the end of the
+      // page when nothing is selected. Scripts never survive the trip.
+      var markup = typeof msg.markup === 'string' ? msg.markup : '';
+      if (!markup.trim()) { post({ type: 'inserted', ok: false, error: 'nothing to insert' }); return; }
+      var tpl = document.createElement('template');
+      tpl.innerHTML = markup;
+      var scripts = tpl.content.querySelectorAll('script');
+      for (var si = 0; si < scripts.length; si++) if (scripts[si].parentNode) scripts[si].parentNode.removeChild(scripts[si]);
+      if (!tpl.content.firstElementChild) { post({ type: 'inserted', ok: false, error: 'nothing to insert' }); return; }
+      var host = SELECTED && SELECTED !== document.documentElement && SELECTED !== document.body ? SELECTED : null;
+      var inside = false;
+      if (host) {
+        var display = '';
+        try { display = getComputedStyle(host).display || ''; } catch (e) {}
+        inside = display.indexOf('inline') !== 0;
+      }
+      var parent = inside ? host : host ? host.parentNode : (document.body || document.documentElement);
+      if (!parent) { post({ type: 'inserted', ok: false, error: 'nothing to insert into' }); return; }
+      var count = parent.childNodes.length;
+      if (inside) parent.appendChild(tpl.content);
+      else if (host) parent.insertBefore(tpl.content, host.nextSibling);
+      else parent.appendChild(tpl.content);
+      var first = null;
+      for (var ci = count; ci < parent.childNodes.length; ci++) {
+        if (parent.childNodes[ci].nodeType === 1) { first = parent.childNodes[ci]; break; }
+      }
+      if (!ACTIVE) enable();
+      if (first) {
+        select(first);
+        if (first.scrollIntoView) first.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+      post({ type: 'inserted', ok: true, ref: first ? uid(first) : null, html: serialize() });
+      return;
+    }
     if (msg.type === 'tree') { post({ type: 'tree', nodes: tree() }); return; }
+    if (msg.type === 'snapshot') {
+      // The whole document as it stands, chrome stripped: the starting point
+      // of the app's undo stack for this canvas.
+      post({ type: 'html', html: serialize() });
+      return;
+    }
     if (msg.type === 'select') {
       var wanted = byId(msg.ref);
       if (!wanted) { post({ type: 'cleared' }); return; }
