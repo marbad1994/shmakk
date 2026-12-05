@@ -53,6 +53,7 @@ function parseArgs(argv) {
     completion: null,
     web: false,
     desktop: false,
+    design: false,
     port: null,
     host: null,
     noOpen: false,
@@ -159,6 +160,7 @@ function parseArgs(argv) {
       case '--endpoint': opts.endpoint = argv[++i] || null; break;
       case '--web': opts.web = true; break;
       case '--desktop': opts.desktop = true; break;
+      case '--design': opts.design = true; break;
       case '--port': { const n = parseInt(argv[++i], 10); opts.port = Number.isFinite(n) ? n : null; break; }
       case '--host': opts.host = argv[++i] || null; break;
       case '--no-open': opts.noOpen = true; break;
@@ -261,8 +263,10 @@ Graphical interface:
   shmakk --web                    Start the web UI (chat, terminal, skills, plans, settings…)
                                   on http://127.0.0.1:4317 and open it in your browser
   shmakk --desktop                Open the same interface as a desktop app (Electron)
-  --port <n>                      Port for --web (default 4317; 0 = any free port)
-  --host <addr>                   Bind address for --web (default 127.0.0.1; use 0.0.0.0 to
+  shmakk --design                 Start the design UI (visual design canvas) on
+                                  http://127.0.0.1:4631 and open it in your browser
+  --port <n>                      Port for --web/--design (default 4317/4631; 0 = any free port)
+  --host <addr>                   Bind address for --web/--design (default 127.0.0.1; use 0.0.0.0 to
                                   open it from your phone — the UI is touch-first and installable)
   --new-token                     Rotate the access token (signs out other devices)
   --no-open                       Don't open the browser automatically

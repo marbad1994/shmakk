@@ -30,6 +30,7 @@ create-ml-country-mapping-arch.conf
 # web UI build output (npm run build:web) and desktop packaging
 src/webui/public/
 desktop/dist/
+desktop/stage/
 web/dist/
 *.tsbuildinfo
 

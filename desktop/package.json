@@ -4,10 +4,15 @@
   "version": "1.3.0",
   "private": true,
   "description": "shmakk desktop app — the web interface in a native window",
+  "homepage": "https://marbad1994.github.io/shmakk/",
   "main": "main.js",
+  "author": {
+    "name": "Marcus Bader",
+    "email": "Marcus@makketing.com"
+  },
   "scripts": {
     "start": "electron .",
-    "dist": "npm --prefix .. run build:web && electron-builder"
+    "dist": "npm --prefix .. run build:web && node scripts/stage.js && electron-builder"
   },
   "devDependencies": {
     "electron": "^45.0.0",
@@ -19,11 +24,11 @@
     "directories": { "output": "dist" },
     "files": ["main.js", "preload.js", "icon.png"],
     "extraResources": [
-      { "from": "..", "to": "shmakk", "filter": ["bin/**", "src/**", "skills/**", "scripts/**", "package.json", "node_modules/**", "!node_modules/.cache/**"] }
+      { "from": "stage", "to": "." }
     ],
     "asarUnpack": ["**/*.node"],
     "mac": { "category": "public.app-category.developer-tools", "target": ["dmg", "zip"] },
-    "linux": { "category": "Development", "target": ["AppImage", "deb"] },
+    "linux": { "category": "Development", "target": ["AppImage", "pacman"] },
     "win": { "target": ["nsis"] }
   }
 }
