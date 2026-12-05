@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Camera, Globe, Loader2, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -54,7 +54,16 @@ export function CaptureOverlay({
     onError: (e: Error) => toast.error(e.message),
   });
 
-  useEffect(() => { open.mutate(url); }, [open, url]);
+  // Open the address once per flow. `open` is a fresh object on every render,
+  // so depending on it fired the request again after each state update: one
+  // mount turned into a steady stream of POSTs, each launching a browser.
+  const { mutate: openSite } = open;
+  const opened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!url || opened.current === url) return;
+    opened.current = url;
+    openSite(url);
+  }, [openSite, url]);
 
   const capture = useMutation({
     mutationFn: () => api.post<CaptureResult>(LIVE_CAPTURE_PATH, { live: true, convId: target ?? undefined }),

@@ -16,6 +16,8 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: { staleTime: 5_000, retry: shouldRetry, refetchOnWindowFocus: true },
-    mutations: { retry: shouldRetry },
+    // Writes are not retried: a capture, a save or a patch that timed out has
+    // probably already happened, and firing it again doubles the page.
+    mutations: { retry: 0 },
   },
 });
