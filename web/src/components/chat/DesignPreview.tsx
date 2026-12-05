@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { ChevronDown, Code2, Copy, ExternalLink, FileCode, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Smartphone, Tablet } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { designFilePath, designPath, designPathRoot, isConvId } from '@/lib/designApi';
 import { cn, copyText } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useHeaderSlot } from '@/components/layout/header-slot';
@@ -37,7 +38,7 @@ const fileLabel = (p: string) => (p.split('/').pop() || p).replace(/\.(html?|svg
 export function DesignPreview({ convId, running }: { convId: string | null; running: boolean }) {
   const qc = useQueryClient();
   const tick = useApp((s) => (convId ? s.designTick[convId] || 0 : 0));
-  const { data } = useQuery({ queryKey: ['design', convId, tick], queryFn: () => api.get<DesignData>(`/api/design/${convId}`), enabled: !!convId, placeholderData: (prev) => prev });
+  const { data } = useQuery({ queryKey: ['design', convId, tick], queryFn: () => api.get<DesignData>(designPathRoot(convId)), enabled: isConvId(convId), placeholderData: (prev) => prev });
   // The page on screen lives in the store: the header menu and the composer
   // both read it.
   const file = useDesign((s) => s.activeFile);
@@ -69,16 +70,16 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
 
   const code = useQuery({
     queryKey: ['design-file', convId, current, version, tick],
-    queryFn: () => api.get<{ content: string }>(`/api/design/${convId}/file?path=${encodeURIComponent(`${version === null ? '' : `.versions/${version}/`}${current}`)}`),
-    enabled: !!convId && !!current && showCode,
+    queryFn: () => api.get<{ content: string }>(designFilePath(convId, `${version === null ? '' : `.versions/${version}/`}${current}`)),
+    enabled: isConvId(convId) && !!current && showCode,
   });
   const restore = useMutation({
-    mutationFn: () => api.post(`/api/design/${convId}/restore`, { version }),
+    mutationFn: () => api.post(designPath(convId, '/restore'), { version }),
     onSuccess: () => { toast.success(`Restored version ${version}`); setVersion(null); void qc.invalidateQueries({ queryKey: ['design', convId] }); },
     onError: (e: Error) => toast.error(e.message),
   });
   const saveFile = useMutation({
-    mutationFn: ({ path, content }: { path: string; content: string }) => api.put(`/api/design/${convId}/file`, { path, content }),
+    mutationFn: ({ path, content }: { path: string; content: string }) => api.put(designPath(convId, '/file'), { path, content }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['design-file', convId] }); },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -144,11 +145,11 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
     setSelection(null);
     if (!next) {
       postFrame({ type: 'disable' });
-      if (convId) void api.post(`/api/design/${convId}/snapshot`).catch(() => {});
+      if (isConvId(convId)) void api.post(designPath(convId, '/snapshot')).catch(() => {});
     }
   }, [editMode, convId, postFrame]);
 
-  if (!convId || !data || pages.length === 0) {
+  if (!isConvId(convId) || !data || pages.length === 0) {
     return (
       <div className="grid h-full place-content-center justify-items-center gap-3 bg-sunken p-8 text-center text-dim">
         {running ? <Spinner className="size-6" /> : <Palette className="size-8 text-violet" />}

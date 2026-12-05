@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, FileCode, GitCompareArrows, History, MousePointerClick, Save } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { designComparePath, designPathRoot, isConvId } from '@/lib/designApi';
 import { relTime } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useDesign, type LayoutMode } from '@/store/design';
@@ -33,10 +34,12 @@ export function CompareView({ convId, running }: { convId: string | null; runnin
 
   useEffect(() => {
     setData(null);
-    if (!convId) return;
+    // No real conversation yet (nothing picked, or a placeholder id): stay idle
+    // instead of asking the server for a design that cannot exist.
+    if (!isConvId(convId)) return;
     let alive = true;
     void (async () => {
-      try { const d = await api.get<DesignData>(`/api/design/${convId}`); if (alive) setData(d); }
+      try { const d = await api.get<DesignData>(designPathRoot(convId)); if (alive) setData(d); }
       catch (e) { if (alive) toast.error((e as Error).message); }
     })();
     return () => { alive = false; };
@@ -44,7 +47,7 @@ export function CompareView({ convId, running }: { convId: string | null; runnin
 
   const refresh = useCallback(() => { void qc.invalidateQueries({ queryKey: ['design', convId] }); }, [qc, convId]);
 
-  if (!convId) {
+  if (!isConvId(convId)) {
     return <div className="grid h-full place-content-center bg-sunken p-8 text-center text-dim">Open a design conversation to compare versions.</div>;
   }
 
@@ -99,7 +102,7 @@ function ComparePane({ convId, pane, base, versions, tick, running, defaultVersi
   const frameSrc = src && editMode ? `${src}&inspect=1` : src;
 
   const load = useMutation({
-    mutationFn: (v: number | null) => api.post<{ files: PaneFile[] }>(`/api/design/${convId}/compare/${pane}/load`, { version: v }),
+    mutationFn: (v: number | null) => api.post<{ files: PaneFile[] }>(designComparePath(convId, pane, 'load'), { version: v }),
     onSuccess: (res) => {
       setFiles(res.files);
       setFile((prev) => (prev && res.files.some((f) => f.path === prev) ? prev : null));
@@ -111,7 +114,7 @@ function ComparePane({ convId, pane, base, versions, tick, running, defaultVersi
   });
 
   const save = useMutation({
-    mutationFn: () => api.post<{ version: number }>(`/api/design/${convId}/compare/${pane}/save`, {}),
+    mutationFn: () => api.post<{ version: number }>(designComparePath(convId, pane, 'save'), {}),
     onSuccess: (res) => {
       setVersion(res.version);
       toast.success(`Side ${pane.toUpperCase()} saved as version ${res.version}`);
@@ -123,7 +126,7 @@ function ComparePane({ convId, pane, base, versions, tick, running, defaultVersi
   });
 
   const writeFile = useMutation({
-    mutationFn: ({ path, content }: { path: string; content: string }) => api.put(`/api/design/${convId}/compare/${pane}/file`, { path, content }),
+    mutationFn: ({ path, content }: { path: string; content: string }) => api.put(designComparePath(convId, pane, 'file'), { path, content }),
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -139,7 +142,7 @@ function ComparePane({ convId, pane, base, versions, tick, running, defaultVersi
   // Auto-load once the pane mounts (defaultVersion for A is the working copy,
   // for B the latest version).
   useEffect(() => {
-    if (!loaded.current && convId) {
+    if (!loaded.current && isConvId(convId)) {
       loaded.current = true;
       load.mutate(defaultVersion);
     }
