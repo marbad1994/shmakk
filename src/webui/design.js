@@ -299,6 +299,24 @@ function resolveArtifact(secret, convId, sig, relPath) {
 
 const ARTIFACT_CSP = "sandbox allow-scripts allow-forms allow-modals allow-popups; default-src 'self' 'unsafe-inline' data: blob: https:; connect-src 'none'; frame-ancestors 'self'";
 
+// What the person has open in the studio while they type, so "this page" means
+// the page on their screen. One short line; the pane names come from the rail.
+const PANE_LABEL = {
+  preview: 'the live preview',
+  captures: 'the captured pages',
+  compare: 'a side-by-side comparison',
+  history: 'the version history',
+  logo: 'the logo maker',
+  system: 'the design system',
+};
+function viewHint(view) {
+  if (!view || typeof view !== 'object') return null;
+  const pane = PANE_LABEL[String(view.pane || '')];
+  if (!pane) return null;
+  const file = typeof view.file === 'string' && view.file ? `, showing \`${view.file}\`` : '';
+  return `The person is looking at ${pane}${file}. "This page" and "here" mean that.`;
+}
+
 const DESIGN_HINT = `
 Specialist mode: Product Designer (Design mode)
 You design interfaces and deliver them as real, viewable files — the user watches a live preview next to this chat.
@@ -319,4 +337,4 @@ Working style
 - When refining, change only what was asked and keep the rest stable.
 - Finish with a short note: what you made, the key decisions, and one or two things worth trying next.`;
 
-module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, branch, writeFile, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, VERSIONS, COMPARE };
+module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, branch, writeFile, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, viewHint, VERSIONS, COMPARE };

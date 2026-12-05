@@ -346,6 +346,33 @@ const TOOLS = [
       },
     },
   }},
+  { type: 'function', function: {
+    name: 'design_logo',
+    description: 'Draw or change the logo for this design, on the same canvas the person sees in the Logo pane. Shapes: rect, ellipse, line, path, text, image. Use it to build a mark from primitives (a monogram, a geometric mark, a wordmark) instead of writing an SVG file. Call it with op "read" first to see the canvas and the items already on it. Coordinates are in canvas units (default 512 by 512, origin top left).',
+    parameters: {
+      type: 'object',
+      required: ['ops'],
+      properties: {
+        ops: {
+          type: 'array',
+          description: 'Applied in order. add/update/remove/set/clear/text mutate; read only reports.',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['read', 'add', 'update', 'remove', 'set', 'clear', 'text'] },
+              id: { type: 'string', description: 'Item id for update/remove' },
+              item: { type: 'object', description: 'The shape: {type, x, y, w, h, fill, stroke, strokeWidth, r, text, size, weight, font, tracking, anchor, href, rotate, opacity}' },
+              patch: { type: 'object', description: 'Fields to change on update' },
+              text: { type: 'string', description: 'Copy for the wordmark (op text)' },
+              width: { type: 'number', description: 'Canvas width (op set)' },
+              height: { type: 'number', description: 'Canvas height (op set)' },
+              background: { type: 'string', description: 'Canvas colour, or null for transparent (op set)' },
+            },
+          },
+        },
+      },
+    },
+  }},
   // Desktop window awareness (KDE Plasma): src/services/windows.js
   ...windows.TOOL_DEFS,
 ];
@@ -376,6 +403,9 @@ function classifyTool(name, args, mcpManager) {
   if (name === 'electron') return classifyElectronCommand(args);
   if (windows.TOOL_NAMES.has(name)) return windows.classifyWindowsTool(name, args);
   if (name === 'remember') return 'safe';
+  // Drawing on the logo canvas is reversible: the person can undo every step
+  // and nothing leaves the design folder, so it can run without a prompt.
+  if (name === 'design_logo') return 'safe';
   if (name === 'image_gen') return 'unsafe';       // external API call, costs money
   if (name === 'tts_generate') return 'safe';       // local-only, no network
   if (name === 'video_probe') return 'safe';        // read-only local metadata
@@ -430,6 +460,11 @@ function describeTool(name, args, mcpManager) {
     if (cmd === 'read_page') return 'electron read page content';
     if (cmd === 'connect') return `electron connect port ${args.debugPort || 9222}`;
     return `electron ${cmd}`;
+  }
+  if (name === 'design_logo') {
+    const ops = Array.isArray(args.ops) ? args.ops : [{ op: args.op }];
+    const kinds = [...new Set(ops.map((o) => String((o && o.op) || '?')))].join(', ');
+    return `design_logo: ${kinds || 'read'}`;
   }
   if (name === 'image_gen') return `image_gen: "${(args.prompt || '').slice(0, 80)}" (${args.size || '1024x1024'})`;
   if (name === 'tts_generate') return `tts_generate: "${(args.text || '').slice(0, 80)}" (voice: ${args.voice || 'af_heart'})`;
@@ -679,77 +714,30 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager, 
       return { error: `deliver_file failed: ${e.message}` };
     }
   }
+  if (name === 'design_logo') return designLogo(roots, args);
   if (name === 'image_gen') {
-    const apiKey = process.env.SHMAKK_OPENAI_API_KEY;
-    if (!apiKey) return { error: 'SHMAKK_OPENAI_API_KEY env var is not set' };
     const prompt = String(args.prompt || '').trim();
     if (!prompt) return { error: 'prompt is required' };
-    const size = args.size || '1024x1024';
-    const quality = args.quality || 'standard';
-    const style = args.style || 'vivid';
-    const outputPath = args.outputPath || path.join(os.tmpdir(), `shmakk-img-${Date.now()}.png`);
-
-    const body = JSON.stringify({
-      model: 'dall-e-3',
-      prompt,
-      n: 1,
-      size,
-      quality,
-      style,
-      response_format: 'b64_json',
-    });
-
-    const postData = await new Promise((resolve, reject) => {
-      const url = new URL('https://api.openai.com/v1/images/generations');
-      const req = https.request({
-        hostname: url.hostname,
-        path: url.pathname,
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        timeout: 120000,
-      }, (res) => {
-        let data = '';
-        res.on('data', (chunk) => { data += chunk; });
-        res.on('end', () => {
-          try {
-            const json = JSON.parse(data);
-            if (res.statusCode >= 400) {
-              reject(new Error(`OpenAI API error ${res.statusCode}: ${(json.error && json.error.message) || data.slice(0, 200)}`));
-              return;
-            }
-            resolve(json);
-          } catch (e) {
-            reject(new Error(`Failed to parse OpenAI response: ${data.slice(0, 200)}`));
-          }
-        });
-      });
-      req.on('error', reject);
-      req.on('timeout', () => { req.destroy(); reject(new Error('OpenAI API request timed out after 120s')); });
-      req.write(body);
-      req.end();
-    });
-
-    const b64 = postData.data && postData.data[0] && postData.data[0].b64_json;
-    if (!b64) return { error: 'No image data in OpenAI response' };
-    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    fs.writeFileSync(outputPath, Buffer.from(b64, 'base64'));
-    recordEdit({ filePath: outputPath, oldContent: null, newContent: `[binary image ${(b64.length * 0.75) | 0} bytes]`, tool: 'image_gen', scope });
-    return {
-      ok: true,
-      imagePath: outputPath,
-      prompt,
-      size,
-      revised_prompt: postData.data[0].revised_prompt || prompt,
-      images: [{
-        mimeType: 'image/png',
-        data: b64,
-        dataLength: b64.length,
-        truncated: false,
-      }],
-    };
+    const studio = require('./webui/design-studio');
+    const target = studio.imageStatus();
+    if (!target.configured) return { error: target.hint };
+    const root = roots && roots.length ? roots[0] : process.cwd();
+    const rel = String(args.outputPath || '').trim();
+    const inside = rel ? within(roots, rel) : null;
+    const dir = inside ? path.dirname(inside) : root;
+    try {
+      const made = await studio.generateImage({ dir, prompt, size: args.size, name: args.name });
+      const abs = path.join(dir, made.path);
+      return {
+        path: abs,
+        relativePath: path.relative(root, abs).split(path.sep).join('/'),
+        model: made.model,
+        revisedPrompt: made.revisedPrompt,
+        hint: 'The image is saved in the design folder. Reference it from HTML with the relative path, or place it on the logo canvas with design_logo (op add, item {type:"image", href:"<relativePath>", x, y, w, h}).',
+      };
+    } catch (e) {
+      return { error: `image generation failed: ${e.message}` };
+    }
   }
   if (name === 'tts_generate') {
     const text = String(args.text || '').trim();
@@ -1147,6 +1135,48 @@ function parseXmlParamValue(raw) {
   if (/^(true|false)$/i.test(v)) return /^true$/i.test(v);
   if (/^-?\d+(?:\.\d+)?$/.test(v)) return Number(v);
   return v;
+}
+
+
+// ── design_logo ────────────────────────────────────────────────────────────
+// The logo canvas belongs to a design conversation, so this tool only answers
+// inside one: the root is the conversation's design folder (designsRoot/<id>).
+
+function designRoot(roots) {
+  if (!Array.isArray(roots) || roots.length !== 1) return null;
+  let designsRoot;
+  try { designsRoot = require('./webui/design').designsRoot(); } catch { return null; }
+  const abs = path.resolve(roots[0]);
+  return path.dirname(abs) === path.resolve(designsRoot) ? abs : null;
+}
+
+function designLogo(roots, args) {
+  const dir = designRoot(roots);
+  if (!dir) return { error: 'design_logo only works in a design conversation' };
+  const doc = require('./webui/logo-doc');
+  let current = doc.readDoc(dir);
+  const ops = Array.isArray(args.ops) ? args.ops : Array.isArray(args.op) ? [args] : [];
+  if (!ops.length) return { error: 'ops is required' };
+  let touched = [];
+  try {
+    const applied = doc.applyOps(current, ops.filter((o) => String(o.op || '').toLowerCase() !== 'read'));
+    current = applied.doc;
+    touched = applied.touched;
+    if (ops.some((o) => String(o.op || '').toLowerCase() !== 'read')) doc.writeDoc(dir, current);
+  } catch (e) {
+    return { error: e.message };
+  }
+  const assets = [];
+  try { assets.push(...require('./webui/design-studio').listAssets(dir).map((a) => a.path)); } catch {}
+  return {
+    width: current.width,
+    height: current.height,
+    background: current.background,
+    touched,
+    items: current.items.map((it) => (it.type === 'text' ? it : { ...it })),
+    assets,
+    hint: 'The person sees this immediately in the Logo pane. Radial marks read better than straight edges at small sizes; keep the mark inside the middle 80% of the canvas.',
+  };
 }
 
 module.exports = {

@@ -16,7 +16,7 @@ import { FolderPicker } from '@/components/layout/FolderPicker';
 import { PANES, RightDock } from '@/components/layout/RightDock';
 import { ChatView } from '@/components/chat/ChatView';
 import { DesignRail } from '@/components/design/DesignRail';
-import { CapturePage } from '@/components/design/CapturePage';
+import { DesignMenu } from '@/components/design/DesignMenu';
 import { HeaderSlotContext } from '@/components/layout/header-slot';
 
 // Secondary screens and the terminal (xterm) load on demand.
@@ -201,6 +201,9 @@ export function App() {
           ) : !agentic ? null : (
             <Tip label={<>Terminal <kbd>Ctrl `</kbd></>}><Button variant="ghost" size="icon" aria-label="Toggle terminal" aria-pressed={dockOpen} onClick={() => toggleDock()} className={dockOpen ? 'bg-accent/10 text-accent' : undefined}><SquareTerminal /></Button></Tip>
           )}
+          {/* Export and save sit here, outside the preview's own slot, so the
+              menu is in the same place on every pane of the studio. */}
+          {design ? <DesignMenu convId={active?.id || null} /> : null}
           {design && !mobile ? (
             <div ref={setHeaderSlot} className="flex min-w-0 shrink items-center justify-end gap-1.5 overflow-hidden" aria-label="Design preview controls" />
           ) : null}
@@ -238,7 +241,6 @@ export function App() {
       </div>
 
       <CommandPalette />
-      <CapturePage />
       <FolderPicker />
       <Suspense fallback={null}><Show2Plan /></Suspense>
       <Suspense fallback={null}><RecordingBar /></Suspense>

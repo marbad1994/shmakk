@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, Cloud, Cpu, Database, Download, FolderOpen, Info, LogOut, Mic, Monitor, Moon, Palette, Pencil, Plus, Power, ScrollText, SlidersHorizontal, Sun, Trash2, Wrench, XCircle } from 'lucide-react';
+import { CheckCircle2, Cloud, Cpu, Database, Download, FolderOpen, ImageIcon, Info, LogOut, Mic, Monitor, Moon, Palette, Pencil, Plus, Power, ScrollText, SlidersHorizontal, Sun, Trash2, Wrench, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { COMMANDS } from '@/lib/commands';
@@ -15,6 +15,7 @@ import { Segmented, Spinner } from '@/components/ui/misc';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ImageGenerationSettings } from '@/components/settings/ImageGenerationSettings';
 import { Row, Rows, Section } from './Page';
 
 // Provider kinds the runtime special-cases (src/llm.js). Anthropic and Codex
@@ -438,6 +439,7 @@ function CloudSection() {
 
 const SECTIONS = [
   { id: 'provider', label: 'Model provider', icon: <Cpu /> },
+  { id: 'imagegen', label: 'Image generation', icon: <ImageIcon /> },
   { id: 'behaviour', label: 'Behaviour', icon: <SlidersHorizontal /> },
   { id: 'prompts', label: 'Prompts', icon: <ScrollText /> },
   { id: 'voice', label: 'Voice', icon: <Mic /> },
@@ -522,6 +524,10 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           <div ref={scroller} onScroll={onScroll} className="scroll-touch min-h-0 min-w-0 overflow-x-hidden overflow-y-auto px-6 py-5 max-md:px-4">
             <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-7">
               <ProviderSection />
+
+              <Section id="set-imagegen" title="Image generation" aside={<span className="text-xs text-faint">provider, model and key for generated images</span>}>
+                <ImageGenerationSettings />
+              </Section>
 
               <Section id="set-behaviour" title="Behaviour">
                 <Rows>

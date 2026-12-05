@@ -7,7 +7,7 @@ import { create } from 'zustand';
 // divider, the design rail (the thin sidebar that replaces the normal one) and
 // the preview toolbar. Everything is remembered per browser.
 
-export type DesignPane = 'preview' | 'compare' | 'history' | 'logo' | 'system';
+export type DesignPane = 'preview' | 'captures' | 'compare' | 'history' | 'logo' | 'system';
 export type LayoutMode = 'off' | 'snap' | 'free';
 
 const SPLIT_KEY = 'shmakk.designSplit';
@@ -21,7 +21,7 @@ export const SPLIT_DEFAULT = 460;
 // The preview never gets narrower than this, however far the divider moves.
 const PREVIEW_MIN = 320;
 
-const PANES: DesignPane[] = ['preview', 'compare', 'history', 'logo', 'system'];
+const PANES: DesignPane[] = ['preview', 'captures', 'compare', 'history', 'logo', 'system'];
 const LAYOUTS: LayoutMode[] = ['off', 'snap', 'free'];
 
 function read<T>(key: string, allowed: T[], fallback: T): T {
@@ -57,8 +57,9 @@ interface DesignState {
   // Version shown in the preview, or null for the working copy. Shared so the
   // history pane can open a step in the studio.
   previewVersion: number | null;
-  // The "capture a page from a URL" dialog, opened from the design rail.
-  captureOpen: boolean;
+  // The page the studio is showing. Shared so the header menu, the composer
+  // (which tells the agent what is on screen) and the preview agree on it.
+  activeFile: string | null;
   setSplit(w: number, opts?: { persist?: boolean; total?: number }): void;
   setChatHidden(hidden: boolean): void;
   toggleChat(): void;
@@ -66,7 +67,7 @@ interface DesignState {
   setPane(pane: DesignPane): void;
   setLayout(mode: LayoutMode): void;
   setPreviewVersion(version: number | null): void;
-  setCaptureOpen(open: boolean): void;
+  setActiveFile(path: string | null): void;
 }
 
 export const useDesign = create<DesignState>((set, get) => ({
@@ -76,7 +77,7 @@ export const useDesign = create<DesignState>((set, get) => ({
   pane: read(PANE_KEY, PANES, 'preview'),
   layout: read(LAYOUT_KEY, LAYOUTS, 'off'),
   previewVersion: null,
-  captureOpen: false,
+  activeFile: null,
   setSplit(w, opts) {
     const next = clampSplit(w, opts?.total);
     set({ split: next });
@@ -108,7 +109,7 @@ export const useDesign = create<DesignState>((set, get) => ({
   setPreviewVersion(version) {
     set({ previewVersion: version });
   },
-  setCaptureOpen(open) {
-    set({ captureOpen: open });
+  setActiveFile(path) {
+    set({ activeFile: path });
   },
 }));

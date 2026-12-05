@@ -433,7 +433,7 @@ class ChatManager {
 
   // mode: 'ask' (default) or 'shell'. A leading "$ " also means shell.
   // unattended: 'auto' | 'ask' | 'full' — set for automation runs (see _confirmTool).
-  async send(convId, rawText, { mode = 'ask', unattended = null, askTimeoutMs = null, attachments = null, hint = null, direct = false, effort = null } = {}) {
+  async send(convId, rawText, { mode = 'ask', unattended = null, askTimeoutMs = null, attachments = null, hint = null, direct = false, effort = null, view = null } = {}) {
     const conv = this.get(convId);
     if (!conv) return { ok: false, error: 'conversation not found' };
     if (conv.run) return { ok: false, error: 'a run is already in progress' };
@@ -458,7 +458,7 @@ class ChatManager {
     let finish;
     const done = new Promise((r) => { finish = r; });
     const images = imageAttachments(refs);
-    conv.run = { ctrl, activity: 'starting', unattended, askTimeoutMs, error: null, finish, images, hint, direct: !!direct, artefactRequested: artefactRequested(text), effort: effort || null };
+    conv.run = { ctrl, activity: 'starting', unattended, askTimeoutMs, error: null, finish, images, hint, view, direct: !!direct, artefactRequested: artefactRequested(text), effort: effort || null };
     this.ctx.broadcast({ t: 'run', convId: conv.id, running: true, activity: 'starting' });
 
     this._add(conv, { type: 'user', text, mode, attachments: refs.map((a) => ({ name: a.name || 'file', size: typeof a.size === 'number' ? a.size : 0 })) });
@@ -1286,13 +1286,21 @@ class ChatManager {
       profile: this.ctx.settings.profile || 'builder',
       colors: false,
       model: this._modelFor(conv),
-      specialistHint: [design.DESIGN_HINT, this._globalPrompt(), this._projectContext(conv), conv.run && conv.run.hint].filter(Boolean).join('\n\n'),
-      mcpManager: null,
+      specialistHint: [
+        design.DESIGN_HINT,
+        design.viewHint(conv.run && conv.run.view),
+        this._globalPrompt(),
+        this._projectContext(conv),
+        conv.run && conv.run.hint,
+      ].filter(Boolean).join('\n\n'),
+      // Design chats get the same tools as any other chat. The file tools stay
+      // rooted in the design folder; MCP tools are the person's own servers.
+      mcpManager: this.ctx.mcpManager,
       sessionId: conv.sessionId || null,
       scope: conv.id,
       onEvent: (ev) => {
         sink(ev);
-        if (ev.type === 'tool_end' && !ev.error && /^(write_file|edit_file|delete_file)$/.test(ev.name)) changed();
+        if (ev.type === 'tool_end' && !ev.error && /^(write_file|edit_file|delete_file|design_logo|image_gen)$/.test(ev.name)) changed();
       },
     });
     sink.close();

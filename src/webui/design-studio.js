@@ -17,6 +17,7 @@ const AdmZip = require('adm-zip');
 const { makeClientForModel } = require('../llm');
 const { getModelRegistry } = require('../endpoints');
 const imageProviders = require('./image-providers');
+const logoDoc = require('./logo-doc');
 
 let sharp = null;
 try { sharp = require('sharp'); } catch { sharp = null; }
@@ -558,6 +559,13 @@ function buildIco(pngs) {
 async function saveLogo(dir, { name, mark, full }) {
   const markSvg = sanitizeSvg(mark) || sanitizeSvg(full);
   const fullSvg = sanitizeSvg(full) || markSvg;
+  return saveLogoSvgs(dir, { name, markSvg, fullSvg });
+}
+
+// The canvas renderer (logo-doc.toSvg) already emits safe, escaped SVG, so the
+// sanitizer's AI-safety strip (which drops <image>) would break a logo that
+// places an uploaded asset. This path trusts the renderer and skips sanitize.
+async function saveLogoSvgs(dir, { name, markSvg, fullSvg }) {
   if (!markSvg || !fullSvg) throw new Error('no valid SVG to save');
   const id = slug(name || 'logo');
   const outDir = path.join(dir, 'brand', id);
@@ -642,6 +650,46 @@ function listLogos(dir) {
     try { full = fs.readFileSync(path.join(root, id, 'logo.svg'), 'utf8'); } catch {}
     return { id, name: meta.name || id, createdAt: meta.createdAt || 0, files: meta.files || [], mark, full };
   }).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+// ── the logo canvas (the graphic tool) ─────────────────────────────────────
+// One document per design conversation lives at logo.json and is shared by the
+// canvas in the web UI and the design_logo agent tool, so both stay in sync.
+
+function logoDocument(dir) {
+  return logoDoc.readDoc(dir);
+}
+
+function logoSvgString(dir) {
+  return logoDoc.toSvg(logoDoc.readDoc(dir));
+}
+
+function applyLogoOps(dir, ops) {
+  const applied = logoDoc.applyOps(logoDoc.readDoc(dir), Array.isArray(ops) ? ops : []);
+  logoDoc.writeDoc(dir, applied.doc);
+  return applied.doc;
+}
+
+// Save the canvas document as a brand kit. The renderer output is trusted, so
+// placed images survive; any art they reference is copied into the kit so the
+// exported SVG stays self-contained.
+async function saveLogoFromCanvas(dir, name) {
+  const doc = logoDoc.readDoc(dir);
+  let svg = logoDoc.toSvg(doc);
+  const id = slug(name || 'logo');
+  const outDir = path.join(dir, 'brand', id);
+  fs.mkdirSync(path.join(outDir, 'assets'), { recursive: true });
+  const seen = new Set();
+  for (const it of doc.items) {
+    if (it.type !== 'image' || !it.href || seen.has(it.href)) continue;
+    seen.add(it.href);
+    const src = path.join(dir, it.href);
+    if (!fs.existsSync(src)) continue;
+    const base = path.basename(it.href);
+    fs.copyFileSync(src, path.join(outDir, 'assets', base));
+    svg = svg.split(`"${it.href}"`).join(`assets/${base}`);
+  }
+  return saveLogoSvgs(dir, { name, markSvg: svg, fullSvg: svg });
 }
 
 // ── export bundles ─────────────────────────────────────────────────────────
@@ -763,6 +811,10 @@ module.exports = {
   listAssets,
   sanitizeSvg,
   saveLogo,
+  logoDocument,
+  logoSvgString,
+  applyLogoOps,
+  saveLogoFromCanvas,
   listLogos,
   buildExport,
   exportFile,

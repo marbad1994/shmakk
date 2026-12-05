@@ -1,68 +1,73 @@
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, Check, Circle, Copy, Download, Loader2, RefreshCcw, Shapes, Wand2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Circle, Copy, Download, ImagePlus, Minus, MousePointer2, Save, Square, Trash2, Type, ZoomIn, ZoomOut } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { cn, copyText } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { Input, Label, Textarea } from '@/components/ui/input';
-import { Segmented } from '@/components/ui/misc';
+import { Input, Label } from '@/components/ui/input';
 import { Tip } from '@/components/ui/tooltip';
+import { useApp } from '@/store/app';
 
-interface Variant { id: string; name: string; rationale: string; mark: string; full: string }
-interface SavedLogo { id: string; name: string; createdAt: number; files: string[]; mark: string; full: string }
-interface SaveResult { id: string; dir: string; files: string[]; warnings: string[] }
-interface LogoAsset { id: string; name: string; mark: string; full: string; files?: string[] }
+// ── the document, mirrored from the server (src/webui/logo-doc.js) ─────────
 
-const STYLES = ['Minimal', 'Geometric', 'Editorial', 'Playful', 'Technical'];
-const PAPER = '#f4f1eb';
-const INK = '#111111';
+type ItemType = 'rect' | 'ellipse' | 'line' | 'path' | 'text' | 'image';
+
+interface LogoItem {
+  id: string;
+  type: ItemType;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  r?: number;
+  opacity: number;
+  rotate: number;
+  fill?: string | null;
+  stroke?: string | null;
+  strokeWidth?: number;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  d?: string;
+  text?: string;
+  font?: string;
+  size?: number;
+  weight?: number;
+  tracking?: number;
+  anchor?: 'start' | 'middle' | 'end';
+  href?: string;
+}
+
+interface LogoDoc {
+  version: number;
+  width: number;
+  height: number;
+  background: string | null;
+  fonts: { display: string; sans: string; mono: string };
+  items: LogoItem[];
+}
+
+interface LogoDocData {
+  base: string;
+  doc: LogoDoc;
+  svg: string;
+  assets: { path: string; size: number; mimeType: string }[];
+}
+
+type Tool = 'select' | 'rect' | 'ellipse' | 'line' | 'text';
+
+type Drag =
+  | { kind: 'move'; id: string; sx: number; sy: number; ox: number; oy: number; cx: number; cy: number }
+  | { kind: 'resize'; id: string; sx: number; sy: number; ow: number; oh: number; cx: number; cy: number }
+  | { kind: 'draw'; tool: Tool; sx: number; sy: number; cx: number; cy: number };
+
 const ACCENT = '#f2683c';
+const CANVAS_MIN = 64;
+const CANVAS_MAX = 4096;
 
 const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-
-/**
- * Flatten a mark to one ink, for the light and dark lockups the brand needs.
- * Generated marks are drawn with explicit fills, so a monochrome brand recolours
- * cleanly; a deliberately multicolour mark is flattened here and stays intact in
- * the master logo.svg the save writes.
- */
-function recolor(svg: string, color: string): string {
-  let out = svg.replace(/currentColor/gi, color);
-  out = out.replace(/\b(fill|stroke|stop-color)\s*=\s*"(?!none\b)[^"]*"/gi, (_m, attr: string) => `${attr}="${color}"`);
-  return out;
-}
-
-/**
- * Lookup transforms a real logo studio bakes in: rounded corners on rects that
- * have none, an optical size that zooms the viewBox (never clips), and a small
- * optical correction for tighter small-size rendering.
- */
-function transformSvg(input: string, radius: number, optical: number, corrections: boolean): string {
-  let out = input.trim();
-  if (radius > 0) {
-    out = out.replace(/<rect\b([^>]*?)(\/?)>/g, (m, attrs: string, slash: string) => {
-      if (/\brx\s*=/.test(attrs) || /\bry\s*=/.test(attrs)) return m;
-      return `<rect${attrs} rx="${Math.round(radius)}" ry="${Math.round(radius)}"${slash}>`;
-    });
-  }
-  const scale = Math.max(0.5, Math.min(1.6, (optical / 100) * (corrections ? 1.02 : 1)));
-  if (Math.abs(scale - 1) > 0.002) {
-    const vb = /viewBox\s*=\s*"([^"]+)"/.exec(out);
-    if (vb) {
-      const nums = vb[1].trim().split(/[\s,]+/).map(Number);
-      if (nums.length === 4 && nums.every((n) => Number.isFinite(n)) && nums[2] > 0 && nums[3] > 0) {
-        const [x, y, w, h] = nums;
-        const cx = x + w / 2;
-        const cy = y + h / 2;
-        const nw = w / scale;
-        const nh = h / scale;
-        out = out.replace(vb[0], `viewBox="${(cx - nw / 2).toFixed(2)} ${(cy - nh / 2).toFixed(2)} ${nw.toFixed(2)} ${nh.toFixed(2)}"`);
-      }
-    }
-  }
-  return out;
-}
 
 // Give the raster a real size when the SVG only has a viewBox.
 function sized(svg: string, size: number): string {
@@ -90,8 +95,6 @@ async function svgToPng(svg: string, size: number): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-// A single-entry ICO that wraps a PNG (valid since Vista), so the browser can
-// export a real favicon without the server.
 function pngToIco(png: Uint8Array, size: number): Uint8Array {
   const out = new Uint8Array(22 + png.length);
   const dv = new DataView(out.buffer);
@@ -120,391 +123,515 @@ function download(bytes: Uint8Array | string, name: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+
+function uid(): string {
+  const b = new Uint8Array(6);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+function toDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(new Error('could not read the file'));
+    r.readAsDataURL(file);
+  });
+}
+
+function imageSize(url: string): Promise<{ w: number; h: number }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+    img.onerror = () => reject(new Error('not an image'));
+    img.src = url;
+  });
+}
+
+function transformOf(item: LogoItem): string | undefined {
+  if (!item.rotate) return undefined;
+  const cx = item.type === 'line' ? (item.x1! + item.x2!) / 2 : item.x + (item.w || 0) / 2;
+  const cy = item.type === 'line' ? (item.y1! + item.y2!) / 2 : item.y + (item.h || 0) / 2;
+  return `rotate(${item.rotate} ${cx} ${cy})`;
+}
+
+function bboxOf(it: LogoItem): { x: number; y: number; w: number; h: number } {
+  switch (it.type) {
+    case 'line': {
+      const x = Math.min(it.x1 ?? 0, it.x2 ?? 0);
+      const y = Math.min(it.y1 ?? 0, it.y2 ?? 0);
+      return { x, y, w: Math.abs((it.x2 ?? 0) - (it.x1 ?? 0)), h: Math.abs((it.y2 ?? 0) - (it.y1 ?? 0)) };
+    }
+    case 'text': {
+      const size = it.size ?? 48;
+      return { x: it.x, y: it.y, w: Math.max(20, (it.text ?? '').length * size * 0.6), h: size };
+    }
+    case 'path':
+      return { x: it.x, y: it.y, w: it.w ?? 100, h: it.h ?? 100 };
+    default:
+      return { x: it.x, y: it.y, w: it.w ?? 0, h: it.h ?? 0 };
+  }
+}
+
+const TOOLS: { id: Tool; icon: typeof MousePointer2; label: string }[] = [
+  { id: 'select', icon: MousePointer2, label: 'Select and move' },
+  { id: 'rect', icon: Square, label: 'Rectangle' },
+  { id: 'ellipse', icon: Circle, label: 'Ellipse' },
+  { id: 'line', icon: Minus, label: 'Line' },
+  { id: 'text', icon: Type, label: 'Text' },
+];
+
+// One item rendered inside the shared <svg>, so it can carry pointer handlers.
+function ItemShape({ item, base, cursor, onPointerDown }: {
+  item: LogoItem;
+  base: string;
+  cursor: string;
+  onPointerDown?: (e: React.PointerEvent) => void;
+}) {
+  const shared = { opacity: item.opacity === 1 ? undefined : item.opacity, transform: transformOf(item) };
+  const paint = { fill: item.fill ?? undefined, stroke: item.stroke ?? undefined, strokeWidth: item.strokeWidth ?? undefined };
+  const p = (e: React.PointerEvent) => onPointerDown?.(e);
+  switch (item.type) {
+    case 'rect':
+      return <rect x={item.x} y={item.y} width={item.w} height={item.h} rx={item.r || undefined} {...paint} {...shared} style={{ cursor }} onPointerDown={p} />;
+    case 'ellipse':
+      return <ellipse cx={item.x + (item.w || 0) / 2} cy={item.y + (item.h || 0) / 2} rx={(item.w || 0) / 2} ry={(item.h || 0) / 2} {...paint} {...shared} style={{ cursor }} onPointerDown={p} />;
+    case 'line':
+      return <line x1={item.x1} y1={item.y1} x2={item.x2} y2={item.y2} stroke={item.stroke ?? '#111111'} strokeWidth={item.strokeWidth ?? 2} strokeLinecap="round" opacity={shared.opacity} transform={shared.transform} style={{ cursor }} onPointerDown={p} />;
+    case 'path':
+      return <path d={item.d} transform={`translate(${item.x} ${item.y})${item.rotate ? ` rotate(${item.rotate} ${(item.w || 0) / 2} ${(item.h || 0) / 2})` : ''}`} {...paint} opacity={shared.opacity} style={{ cursor }} onPointerDown={p} />;
+    case 'text':
+      return <text x={item.x} y={item.y} fill={item.fill ?? '#111111'} fontFamily={item.font} fontSize={item.size} fontWeight={item.weight} letterSpacing={item.tracking || undefined} textAnchor={item.anchor === 'start' ? undefined : item.anchor} dominantBaseline="text-before-edge" opacity={shared.opacity} transform={shared.transform} style={{ cursor }} onPointerDown={p}>{item.text}</text>;
+    case 'image':
+      return <image href={`${base}${item.href}`} x={item.x} y={item.y} width={item.w} height={item.h} preserveAspectRatio="xMidYMid meet" opacity={shared.opacity} transform={shared.transform} style={{ cursor }} onPointerDown={p} />;
+    default:
+      return null;
+  }
+}
+
+function drawPreview(tool: Tool, sx: number, sy: number, cx: number, cy: number, fill: string, stroke: string | null, strokeWidth: number): LogoItem {
+  const x = Math.min(sx, cx);
+  const y = Math.min(sy, cy);
+  const w = Math.abs(cx - sx);
+  const h = Math.abs(cy - sy);
+  const base = { id: '__preview', x, y, opacity: 1, rotate: 0, fill: fill || null, stroke, strokeWidth } as const;
+  if (tool === 'rect') return { ...base, type: 'rect', w, h, r: 0 };
+  if (tool === 'ellipse') return { ...base, type: 'ellipse', w, h };
+  return { ...base, type: 'line', x1: sx, y1: sy, x2: cx, y2: cy, x: sx, y: sy };
+}
+
 /**
- * Logo studio: one working mark, the lockups a brand ships, and the lookup
- * controls that tune the artwork. Saving writes the full set (SVG masters,
- * light and dark, favicons, PWA icons, ICO); the export buttons pull a single
- * SVG, PNG or ICO straight from the tuned artwork.
- *
- * Artwork is only ever shown through an <img> data URL, so a stray script in
- * generated SVG cannot run in the app window.
+ * The graphic tool. One document per conversation, shared with the agent's
+ * design_logo tool, so both edit the same logo.json. The person draws shapes,
+ * types text and drops in images by hand; the agent can also generate or tweak
+ * the logo through chat. Every edit lands on the server and comes back through
+ * the design.changed tick, so the two stay in sync.
  */
 export function LogoMaker({ convId }: { convId: string | null }) {
-  const qc = useQueryClient();
-  const [brand, setBrand] = useState('');
-  const [prompt, setPrompt] = useState('');
-  const [style, setStyle] = useState(STYLES[0]);
-  const [count, setCount] = useState('4');
-  const [variants, setVariants] = useState<Variant[]>([]);
-  const [saved, setSaved] = useState<SaveResult | null>(null);
-  const [selected, setSelected] = useState(0);
-  const [showBrief, setShowBrief] = useState(true);
+  const tick = useApp((s) => (convId ? s.designTick[convId] || 0 : 0));
+  const [tool, setTool] = useState<Tool>('select');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  // The style the next shape is drawn with.
+  const [newFill, setNewFill] = useState('#f2683c');
+  const [newStroke, setNewStroke] = useState('#111111');
+  const [brandName, setBrandName] = useState('logo');
+  // Local copy of the selected item while the inspector edits it.
+  const [form, setForm] = useState<LogoItem | null>(null);
 
-  // Lookup controls.
-  const [lookup, setLookup] = useState<'mark' | 'word'>('mark');
-  const [ground, setGround] = useState<'ink' | 'paper'>('paper');
-  const [radius, setRadius] = useState(32);
-  const [optical, setOptical] = useState(104);
-  const [corrections, setCorrections] = useState(true);
-  const [guides, setGuides] = useState(true);
-  const [exportFormat, setExportFormat] = useState<'svg' | 'png' | 'ico'>('svg');
-
-  const logos = useQuery({
-    queryKey: ['design-logos', convId],
-    queryFn: () => api.get<{ logos: SavedLogo[] }>(`/api/design/${convId}/logo`),
+  const { data } = useQuery({
+    queryKey: ['design-logo-doc', convId, tick],
+    queryFn: () => api.get<LogoDocData>(`/api/design/${convId}/logo/doc`),
     enabled: !!convId,
+    placeholderData: (prev) => prev,
   });
 
-  const generate = useMutation({
-    mutationFn: () => api.post<{ variants: Variant[] }>(`/api/design/${convId}/logo`, {
-      brand: brand.trim(), prompt: prompt.trim(), style, count: Number(count),
-    }),
-    onSuccess: (r) => { setVariants(r.variants); setSelected(0); setSaved(null); setShowBrief(false); },
+  const doc = data?.doc ?? null;
+  const base = data?.base ?? '';
+
+  const mutateOps = useMutation({
+    mutationFn: (ops: unknown[]) => api.put(`/api/design/${convId}/logo/doc`, { ops }),
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const save = useMutation({
-    mutationFn: (v: LogoAsset) => api.post<SaveResult>(`/api/design/${convId}/logo/save`, { name: brand.trim() || v.name, mark: v.mark, full: v.full }),
+  const saveBrand = useMutation({
+    mutationFn: () => api.post<{ dir: string; files: string[]; warnings: string[] }>(`/api/design/${convId}/logo/doc/save`, { name: brandName.trim() || 'logo' }),
     onSuccess: (r) => {
-      setSaved(r);
       toast.success(`Saved ${r.files.length} files to ${r.dir}`);
       if (r.warnings.length) toast.warning(r.warnings[0]);
-      void qc.invalidateQueries({ queryKey: ['design-logos', convId] });
-      void qc.invalidateQueries({ queryKey: ['design', convId] });
     },
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const place = useMutation({
-    mutationFn: (dir: string) => api.post(`/api/design/${convId}/ai`, {
-      prompt: `Use the saved logo in ${dir} in the design`,
-      file: 'index.html',
-    }),
-    onSuccess: () => toast.success('Asked the agent to place the logo'),
+  const upload = useMutation({
+    mutationFn: (file: File) => toDataUrl(file).then((data) => api.post<{ path: string }>(`/api/design/${convId}/assets`, { name: file.name, data })),
     onError: (e: Error) => toast.error(e.message),
   });
 
-  if (!convId) {
-    return <div className="grid h-full place-items-center bg-sunken p-8 text-center text-dim">Open a design chat first.</div>;
-  }
+  // Fit the canvas on first load and when the canvas size changes.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !doc) return;
+    const pad = 56;
+    const s = Math.min((el.clientWidth - pad * 2) / doc.width, (el.clientHeight - pad * 2) / doc.height);
+    setZoom(clamp(s || 1, 0.05, 8));
+  }, [doc?.width, doc?.height, convId]);
 
-  const assets: LogoAsset[] = variants.length ? variants : (logos.data?.logos ?? []);
-  const current = assets[selected] ?? assets[0] ?? null;
-  const files = current?.files ?? [];
-  const has = (re: RegExp) => files.some((f) => re.test(f));
-  const checks = [
-    { label: 'Icon redrawn at 16 / 24 / 32', done: has(/favicon-16/) && has(/favicon-32/) },
-    { label: 'Favicon and touch icon', done: has(/favicon\.ico/) && has(/apple-touch-icon/) },
-    { label: 'OG image 1200 × 630', done: has(/og-/) },
-    { label: 'Dark and light lockups', done: has(/logo-light/) && has(/logo-dark/) },
-    { label: 'Alt text and aria labels', done: false },
-  ];
-  const todo = checks.filter((c) => !c.done).length;
+  // The selected item drives the inspector form; any server change re-syncs it.
+  const selectedItem = useMemo(
+    () => (doc && selectedId ? doc.items.find((i) => i.id === selectedId) ?? null : null),
+    [doc, selectedId],
+  );
 
-  const marked = current ? transformSvg(current.mark, radius, optical, corrections) : '';
-  const worded = current ? transformSvg(current.full, radius, optical, corrections) : '';
-  const activeSvg = lookup === 'word' ? worded : marked;
-  const ink = ground === 'ink' ? PAPER : INK;
-  const canvasSvg = current ? recolor(activeSvg, ink) : '';
-  const base = (brand.trim() || current?.name || 'logo').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'logo';
+  useEffect(() => { setForm(selectedItem ? { ...selectedItem } : null); }, [selectedItem]);
 
-  const copySvg = async () => {
-    if (!current) return;
-    await copyText(canvasSvg);
-    toast.success(`Inline ${lookup} SVG copied`);
+  // Debounce inspector edits into a single update op.
+  useEffect(() => {
+    if (!form || !selectedItem) return;
+    if (JSON.stringify(form) === JSON.stringify(selectedItem)) return;
+    const t = setTimeout(() => {
+      const { id: _id, type: _type, ...patch } = form;
+      mutateOps.mutate([{ op: 'update', id: form.id, patch }]);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [form, selectedItem]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toCanvas = (e: { clientX: number; clientY: number }) => {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect || !doc) return { x: 0, y: 0 };
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * doc.width,
+      y: ((e.clientY - rect.top) / rect.height) * doc.height,
+    };
   };
 
-  const runExport = async () => {
-    if (!current) return;
-    try {
-      if (exportFormat === 'svg') download(canvasSvg, `${base}-${lookup}.svg`, 'image/svg+xml');
-      else if (exportFormat === 'png') download(await svgToPng(canvasSvg, 1024), `${base}-${lookup}.png`, 'image/png');
-      else download(pngToIco(await svgToPng(canvasSvg, 32), 32), `${base}.ico`, 'image/x-icon');
-      toast.success(`Exported ${exportFormat.toUpperCase()}`);
-    } catch (e) {
-      toast.error((e as Error).message);
+  const onMove = (e: PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const p = toCanvas(e);
+    if (d.kind === 'move') setDrag({ ...d, cx: p.x - d.sx + d.ox, cy: p.y - d.sy + d.oy });
+    else if (d.kind === 'resize') setDrag({ ...d, cx: Math.max(1, d.ow + (p.x - d.sx)), cy: Math.max(1, d.oh + (p.y - d.sy)) });
+    else setDrag({ ...d, cx: p.x, cy: p.y });
+  };
+
+  const onUp = (e: PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    dragRef.current = null;
+    setDrag(null);
+    const p = toCanvas(e);
+    if (d.kind === 'move') {
+      const nx = round1(p.x - d.sx + d.ox);
+      const ny = round1(p.y - d.sy + d.oy);
+      if (Math.abs(nx - d.ox) > 0.01 || Math.abs(ny - d.oy) > 0.01) {
+        mutateOps.mutate([{ op: 'update', id: d.id, patch: { x: nx, y: ny } }]);
+      }
+    } else if (d.kind === 'resize') {
+      mutateOps.mutate([{ op: 'update', id: d.id, patch: { w: round1(d.cx), h: round1(d.cy) } }]);
+    } else if (d.kind === 'draw') {
+      finishDraw(d.tool, d.sx, d.sy, p.x, p.y);
     }
   };
 
+  const start = (d: Drag) => {
+    dragRef.current = d;
+    setDrag(d);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const onItemPointerDown = (e: React.PointerEvent, item: LogoItem) => {
+    if (tool !== 'select') return;
+    e.stopPropagation();
+    if ((e.target as Element).closest('[data-handle]')) return;
+    const p = toCanvas(e);
+    setSelectedId(item.id);
+    start({ kind: 'move', id: item.id, sx: p.x, sy: p.y, ox: item.x, oy: item.y, cx: item.x, cy: item.y });
+  };
+
+  const onCanvasPointerDown = (e: React.PointerEvent) => {
+    if (tool === 'select') {
+      setSelectedId(null);
+      return;
+    }
+    const p = toCanvas(e);
+    if (tool === 'text') {
+      const id = uid();
+      mutateOps.mutate([{
+        op: 'add',
+        item: {
+          id, type: 'text', text: 'Text', x: round1(p.x), y: round1(p.y),
+          size: Math.round(doc?.height ?? 512 / 8), fill: newFill || '#111111', font: doc?.fonts.display, weight: 600,
+        },
+      }]);
+      setSelectedId(id);
+      return;
+    }
+    start({ kind: 'draw', tool, sx: p.x, sy: p.y, cx: p.x, cy: p.y });
+  };
+
+  const finishDraw = (t: Tool, sx: number, sy: number, cx: number, cy: number) => {
+    const x = Math.min(sx, cx);
+    const y = Math.min(sy, cy);
+    const w = Math.abs(cx - sx);
+    const h = Math.abs(cy - sy);
+    if (t === 'line' ? (w < 1 && h < 1) : (w < 2 || h < 2)) return;
+    const id = uid();
+    const common = { id, x: round1(x), y: round1(y), opacity: 1, rotate: 0, fill: newFill || null, stroke: newStroke || null, strokeWidth: 2 };
+    const item = t === 'rect' ? { ...common, type: 'rect' as const, w: round1(w), h: round1(h), r: 0 }
+      : t === 'ellipse' ? { ...common, type: 'ellipse' as const, w: round1(w), h: round1(h) }
+        : { ...common, type: 'line' as const, x1: round1(sx), y1: round1(sy), x2: round1(cx), y2: round1(cy), fill: null };
+    mutateOps.mutate([{ op: 'add', item }]);
+    setSelectedId(id);
+  };
+
+  const onResizePointerDown = (e: React.PointerEvent) => {
+    if (!selectedItem) return;
+    e.stopPropagation();
+    const p = toCanvas(e);
+    start({ kind: 'resize', id: selectedItem.id, sx: p.x, sy: p.y, ow: selectedItem.w ?? 0, oh: selectedItem.h ?? 0, cx: selectedItem.w ?? 0, cy: selectedItem.h ?? 0 });
+  };
+
+  const onFile = async (file: File) => {
+    if (!doc) return;
+    const dataUrl = await toDataUrl(file);
+    const dims = await imageSize(dataUrl);
+    const saved = await upload.mutateAsync(file);
+    const scale = Math.min(1, (doc.width * 0.6) / dims.w, (doc.height * 0.6) / dims.h);
+    const w = round1(dims.w * scale);
+    const h = round1(dims.h * scale);
+    const id = uid();
+    mutateOps.mutate([{ op: 'add', item: { id, type: 'image', href: saved.path, x: round1((doc.width - w) / 2), y: round1((doc.height - h) / 2), w, h, opacity: 1, rotate: 0 } }]);
+    setSelectedId(id);
+  };
+
+  const exportSvg = () => data && download(data.svg, `${brandName.trim() || 'logo'}.svg`, 'image/svg+xml');
+  const exportPng = async () => {
+    if (!data) return;
+    try { download(await svgToPng(data.svg, 1024), `${brandName.trim() || 'logo'}.png`, 'image/png'); }
+    catch (e) { toast.error((e as Error).message); }
+  };
+  const exportIco = async () => {
+    if (!data) return;
+    try { download(pngToIco(await svgToPng(data.svg, 256), 256), 'favicon.ico', 'image/x-icon'); }
+    catch (e) { toast.error((e as Error).message); }
+  };
+
+  const displayDoc = useMemo(() => {
+    if (!doc) return null;
+    if (!drag) return doc;
+    if (drag.kind === 'move') return { ...doc, items: doc.items.map((i) => (i.id === drag.id ? { ...i, x: drag.cx, y: drag.cy } : i)) };
+    if (drag.kind === 'resize') return { ...doc, items: doc.items.map((i) => (i.id === drag.id ? { ...i, w: drag.cx, h: drag.cy } : i)) };
+    return doc;
+  }, [doc, drag]);
+
+  const selectedBbox = selectedItem ? bboxOf(selectedItem) : null;
+  const handle = 10 / zoom;
+  const drawing = drag?.kind === 'draw' ? drawPreview(drag.tool, drag.sx, drag.sy, drag.cx, drag.cy, newFill, newStroke, 2) : null;
+
+  const patchForm = (p: Partial<LogoItem>) => setForm((f) => (f ? { ...f, ...p } : f));
+  const canResize = selectedItem && (selectedItem.type === 'rect' || selectedItem.type === 'ellipse' || selectedItem.type === 'image');
+
+  if (!convId) {
+    return <div className="flex h-full items-center justify-center p-6 text-sm text-dim">Open a design conversation to draw a logo.</div>;
+  }
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-sunken">
-      <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-panel px-2.5 py-1.5">
-        <Shapes className="size-4 shrink-0 text-dim" />
-        <div className="min-w-0 flex-1 truncate text-[13px] font-semibold">Logo studio</div>
-        <span className="hidden truncate text-[12px] text-faint md:block">
-          {current ? `${brand.trim() || current.name} mark` : 'No logo yet'} · {files.length} assets · agent has tool control
-        </span>
-        <Tip label="Write every SVG, PNG and icon a brand ships">
-          <Button variant="ghost" size="sm" onClick={() => { if (current) save.mutate(current); }} disabled={!current || save.isPending}>
-            {save.isPending ? <Loader2 className="animate-spin" /> : <RefreshCcw />}Export set
-          </Button>
-        </Tip>
-        <Tip label="Ask the agent to place the saved logo in the pages">
-          <Button variant="primary" size="sm" onClick={() => { if (current) place.mutate(saved?.dir ?? `brand/${current.id}`); }} disabled={!current || place.isPending}>
-            {place.isPending ? <Loader2 className="animate-spin" /> : <ArrowUpRight />}Hand to agent
-          </Button>
-        </Tip>
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto grid max-w-[1360px] gap-4 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_360px]">
-          {/* Canvas and the lockups the brand ships. */}
-          <section className="grid content-start gap-3" aria-label="Logo canvas">
-            <div
-              className="relative grid min-h-[360px] place-items-center overflow-hidden rounded-2xl border border-line"
-              style={{ background: ground === 'ink' ? INK : PAPER }}
-            >
-              {guides ? (
-                <div
-                  className="pointer-events-none absolute inset-6 rounded-xl border border-dashed"
-                  style={{ borderColor: ground === 'ink' ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.18)' }}
-                />
-              ) : null}
-              {current ? (
-                <img
-                  src={svgUrl(canvasSvg)}
-                  alt={`${current.name} ${lookup === 'word' ? 'wordmark' : 'mark'}`}
-                  className={cn('relative object-contain', lookup === 'word' ? 'max-h-[42%] w-auto max-w-[82%]' : 'max-h-[64%] w-auto max-w-[52%]')}
-                  draggable={false}
-                />
-              ) : (
-                <div className="px-6 text-center text-[13px] text-dim">
-                  Describe the brand in the brief and generate a mark.
-                </div>
-              )}
-              <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 text-[10px] uppercase tracking-[0.14em]" style={{ color: ground === 'ink' ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.45)' }}>
-                <span>{lookup === 'word' ? 'Wordmark' : 'Mark'} 200 × 200</span>
-                <span aria-hidden>·</span>
-                <span>guides {guides ? 'on' : 'off'}</span>
-              </div>
-              <div className="absolute right-3 top-3 flex items-center gap-2">
-                <span className="text-[10px] uppercase tracking-[0.14em]" style={{ color: ground === 'ink' ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.45)' }}>Safe area 24</span>
-                <button
-                  type="button"
-                  onClick={() => setGuides((v) => !v)}
-                  className="rounded-md border px-1.5 py-0.5 text-[10px] uppercase tracking-[0.12em]"
-                  style={{
-                    color: ground === 'ink' ? 'rgba(255,255,255,0.75)' : 'rgba(0,0,0,0.6)',
-                    borderColor: ground === 'ink' ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.2)',
-                  }}
-                >
-                  SVG
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <LockupCard label="Primary" caption="mark · paper" size="h-12" ground={PAPER} color={INK} svg={marked} onClick={() => { setLookup('mark'); setGround('paper'); }} />
-              <LockupCard label="Reversed" caption="mark · ink" size="h-12" ground={INK} color={PAPER} svg={marked} onClick={() => { setLookup('mark'); setGround('ink'); }} />
-              <LockupCard label="Favicon 16" caption="signal" size="h-4" ground={INK} color={ACCENT} svg={marked} onClick={() => { setLookup('mark'); setGround('ink'); setRadius(16); }} />
-              <LockupCard label="Wordmark" caption="lockup · ink" size="h-7 w-auto max-w-[80%]" ground={INK} color={PAPER} svg={worded} onClick={() => { setLookup('word'); setGround('ink'); }} />
-            </div>
-
-            {/* Brief stays reachable without taking the canvas's space. */}
-            <div className="rounded-2xl border border-line bg-panel">
+    <div className="flex h-full min-h-0 flex-col">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-line px-2 py-1.5">
+        {TOOLS.map((t) => {
+          const Icon = t.icon;
+          return (
+            <Tip key={t.id} label={t.label}>
               <button
                 type="button"
-                onClick={() => setShowBrief((v) => !v)}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-dim hover:text-fg"
+                aria-label={t.label}
+                aria-pressed={tool === t.id}
+                onClick={() => setTool(t.id)}
+                className={cn('grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg', tool === t.id && 'bg-accent/15 text-accent')}
               >
-                <Wand2 className="size-3.5" />
-                Brief
-                <span className="ml-auto text-[11px] text-faint">{showBrief ? 'hide' : 'edit'}</span>
+                <Icon className="size-4" />
               </button>
-              {showBrief ? (
-                <div className="grid gap-3 border-t border-line px-3 py-3">
-                  <div className="grid gap-1.5 sm:grid-cols-2">
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="logo-brand">Brand name</Label>
-                      <Input id="logo-brand" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Marlowe" autoComplete="off" />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label>Options</Label>
-                      <Segmented label="Number of options" value={count} onChange={setCount} options={['3', '4', '6'].map((v) => ({ value: v, label: v }))} />
-                    </div>
-                  </div>
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="logo-prompt">What it is</Label>
-                    <Textarea
-                      id="logo-prompt"
-                      rows={2}
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      placeholder="Hand thrown stoneware and linen, made in small runs on the coast. Calm, tactile, a bit weathered."
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {STYLES.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        aria-pressed={style === s}
-                        onClick={() => setStyle(s)}
-                        className={cn('rounded-full border border-line px-2.5 py-1 text-xs text-dim hover:text-fg', style === s && 'border-accent/50 bg-accent/10 text-accent')}
-                      >
-                        {s}
-                      </button>
-                    ))}
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      className="ml-auto"
-                      disabled={!prompt.trim() || generate.isPending}
-                      onClick={() => generate.mutate()}
-                    >
-                      {generate.isPending ? <Loader2 className="animate-spin" /> : <Wand2 />}
-                      {generate.isPending ? 'Drawing…' : 'Generate'}
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-            </div>
+            </Tip>
+          );
+        })}
+        <span className="mx-1 h-5 w-px bg-line" />
+        <Tip label="Fill colour for new shapes">
+          <input type="color" value={newFill} onChange={(e) => setNewFill(e.currentTarget.value)} className="h-7 w-8 cursor-pointer rounded border border-line bg-transparent p-0.5" />
+        </Tip>
+        <Tip label="Stroke colour for new shapes">
+          <input type="color" value={newStroke} onChange={(e) => setNewStroke(e.currentTarget.value)} className="h-7 w-8 cursor-pointer rounded border border-line bg-transparent p-0.5" />
+        </Tip>
+        <span className="mx-1 h-5 w-px bg-line" />
+        <Tip label="Upload an image as a logo">
+          <button type="button" aria-label="Upload image" onClick={() => fileRef.current?.click()} className="grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg">
+            <ImagePlus className="size-4" />
+          </button>
+        </Tip>
+        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/avif" className="hidden" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) void onFile(f); e.currentTarget.value = ''; }} />
+        <span className="ml-auto" />
+        <Tip label="Zoom out"><button type="button" aria-label="Zoom out" onClick={() => setZoom((z) => clamp(z / 1.25, 0.05, 8))} className="grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg"><ZoomOut className="size-4" /></button></Tip>
+        <span className="w-11 text-center text-xs tabular-nums text-dim">{Math.round(zoom * 100)}%</span>
+        <Tip label="Zoom in"><button type="button" aria-label="Zoom in" onClick={() => setZoom((z) => clamp(z * 1.25, 0.05, 8))} className="grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg"><ZoomIn className="size-4" /></button></Tip>
+        <Tip label="Fit to window"><button type="button" aria-label="Fit" onClick={() => { const el = scrollRef.current; if (el && doc) { const pad = 56; setZoom(clamp(Math.min((el.clientWidth - pad * 2) / doc.width, (el.clientHeight - pad * 2) / doc.height), 0.05, 8)); } }} className="grid h-8 place-items-center rounded-lg px-2 text-xs text-dim hover:bg-hover hover:text-fg">Fit</button></Tip>
+        <span className="mx-1 h-5 w-px bg-line" />
+        <Button size="sm" onClick={exportSvg} disabled={!data}><Download className="size-3.5" /> SVG</Button>
+        <Button size="sm" onClick={() => void exportPng()} disabled={!data}><Download className="size-3.5" /> PNG</Button>
+        <Button size="sm" onClick={() => void exportIco()} disabled={!data}><Download className="size-3.5" /> ICO</Button>
+        <Button size="sm" variant="primary" onClick={() => saveBrand.mutate()} disabled={!doc || saveBrand.isPending}><Save className="size-3.5" /> Save kit</Button>
+      </div>
 
-            {assets.length > 1 ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] uppercase tracking-[0.12em] text-faint">Options</span>
-                {assets.map((a, i) => (
-                  <button
-                    key={`${a.id}-${i}`}
-                    type="button"
-                    aria-pressed={i === selected}
-                    onClick={() => { setSelected(i); setSaved(null); }}
-                    className={cn('rounded-md border border-line px-2 py-0.5 text-[11px] text-dim hover:text-fg', i === selected && 'border-accent/50 bg-accent/10 text-accent')}
-                  >
-                    {i + 1}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </section>
-
-          {/* Lookup, auto fix and export. */}
-          <aside className="grid content-start gap-3" aria-label="Lookup and export">
-            <section className="rounded-2xl border border-line bg-panel p-3">
-              <div className="mb-2 text-[11px] uppercase tracking-[0.16em] text-faint">Lookup</div>
-              <Segmented
-                label="Artwork"
-                fullWidth
-                value={lookup}
-                onChange={(v) => setLookup(v)}
-                options={[{ value: 'mark', label: 'Mark' }, { value: 'word', label: 'Word' }]}
-              />
-              <div className="mt-3 grid gap-1.5">
-                <div className="flex items-baseline justify-between text-[12px]">
-                  <span className="text-dim">Corner radius</span>
-                  <span className="tabular-nums text-faint">{radius}</span>
-                </div>
-                <input
-                  type="range" min={0} max={64} step={1} value={radius} aria-label="Corner radius"
-                  onChange={(e) => setRadius(e.target.valueAsNumber)}
-                  className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-line-strong accent-accent"
-                />
-              </div>
-              <div className="mt-3 grid gap-1.5">
-                <div className="flex items-baseline justify-between text-[12px]">
-                  <span className="text-dim">Optical size</span>
-                  <span className="tabular-nums text-faint">{optical}</span>
-                </div>
-                <input
-                  type="range" min={60} max={140} step={1} value={optical} aria-label="Optical size"
-                  onChange={(e) => setOptical(e.target.valueAsNumber)}
-                  className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-line-strong accent-accent"
-                />
-              </div>
-              <div className="mt-3 flex items-center justify-between">
-                <span className="text-[12px] text-dim">Optical corrections</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={corrections}
-                  aria-label="Optical corrections"
-                  onClick={() => setCorrections((v) => !v)}
-                  className={cn('relative h-5 w-9 shrink-0 rounded-full transition-colors', corrections ? 'bg-accent' : 'bg-line-strong')}
-                >
-                  <span className={cn('absolute top-0.5 size-4 rounded-full bg-white shadow-sm transition-all', corrections ? 'left-[18px]' : 'left-0.5')} />
-                </button>
-              </div>
-              <div className="mt-3 grid gap-1.5">
-                <div className="text-[11px] uppercase tracking-[0.14em] text-faint">Ground</div>
-                <Segmented
-                  label="Ground"
-                  fullWidth
-                  value={ground}
-                  onChange={(v) => setGround(v)}
-                  options={[{ value: 'ink', label: 'On ink' }, { value: 'paper', label: 'On paper' }]}
-                />
-              </div>
-            </section>
-
-            <section className="rounded-2xl border border-line bg-panel p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="text-[11px] uppercase tracking-[0.16em] text-faint">Auto fix</div>
-                <span className="text-[11px] tabular-nums text-faint">{checks.length - todo}/{checks.length}</span>
-              </div>
-              <ul className="m-0 grid gap-1.5 p-0">
-                {checks.map((c) => (
-                  <li key={c.label} className="flex items-center gap-2 text-[12px]">
-                    {c.done ? <Check className="size-3.5 shrink-0 text-ok" /> : <Circle className="size-3.5 shrink-0 text-faint" />}
-                    <span className={cn('min-w-0 truncate', c.done ? 'text-fg' : 'text-dim')}>{c.label}</span>
-                    <span className={cn('ml-auto shrink-0 text-[10px] uppercase tracking-[0.1em]', c.done ? 'text-ok' : 'text-faint')}>{c.done ? 'done' : 'to fix'}</span>
-                  </li>
-                ))}
-              </ul>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="mt-2.5 w-full"
-                disabled={!current || save.isPending}
-                onClick={() => { if (current) save.mutate(current); }}
+      {/* Canvas + inspector */}
+      <div className="flex min-h-0 flex-1">
+        <div ref={scrollRef} className="relative flex-1 overflow-auto [background-image:conic-gradient(#00000008_0_25%,transparent_0_50%,#00000008_0_75%,transparent_0)] [background-size:20px_20px]">
+          {doc ? (
+            <div className="flex min-h-full min-w-full items-center justify-center p-10">
+              <svg
+                ref={svgRef}
+                width={doc.width * zoom}
+                height={doc.height * zoom}
+                viewBox={`0 0 ${doc.width} ${doc.height}`}
+                className="shadow-[0_0_0_1px_var(--line-strong),0_12px_40px_-16px_rgba(0,0,0,0.4)]"
+                onPointerDown={onCanvasPointerDown}
               >
-                {save.isPending ? <Loader2 className="animate-spin" /> : <RefreshCcw />}
-                Rebuild 12 icons
-              </Button>
-            </section>
-
-            <section className="rounded-2xl border border-line bg-panel p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="text-[11px] uppercase tracking-[0.16em] text-faint">Export</div>
-                <span className="text-[11px] tabular-nums text-faint">Files {files.length} ready</span>
-              </div>
-              <Segmented
-                label="Export format"
-                fullWidth
-                value={exportFormat}
-                onChange={(v) => setExportFormat(v)}
-                options={[{ value: 'svg', label: 'SVG' }, { value: 'png', label: 'PNG' }, { value: 'ico', label: 'ICO' }]}
-              />
-              <Button variant="primary" size="sm" className="mt-2.5 w-full" disabled={!current} onClick={() => void runExport()}>
-                <Download />
-                Export {exportFormat.toUpperCase()}
-              </Button>
-              <Button variant="ghost" size="sm" className="mt-1.5 w-full" disabled={!current} onClick={() => void copySvg()}>
-                <Copy />
-                Copy inline SVG
-              </Button>
-              <p className="m-0 mt-2 text-[11px] text-faint">
-                Export set writes the masters, light and dark lockups, favicons, PWA icons and ICO.
-              </p>
-            </section>
-          </aside>
+                {doc.background ? <rect x={0} y={0} width={doc.width} height={doc.height} fill={doc.background} /> : <rect x={0} y={0} width={doc.width} height={doc.height} fill="#ffffff" />}
+                {displayDoc?.items.map((item) => (
+                  <ItemShape key={item.id} item={item} base={base} cursor={tool === 'select' ? 'move' : 'crosshair'} onPointerDown={(e) => onItemPointerDown(e, item)} />
+                ))}
+                {drawing && <ItemShape item={drawing} base={base} cursor="crosshair" />}
+                {selectedBbox && (
+                  <g>
+                    <rect x={selectedBbox.x - handle / 2} y={selectedBbox.y - handle / 2} width={selectedBbox.w + handle} height={selectedBbox.h + handle} fill="none" stroke={ACCENT} strokeWidth={1.5} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" pointerEvents="none" />
+                    {canResize && (
+                      <rect data-handle x={selectedBbox.x + selectedBbox.w - handle / 2} y={selectedBbox.y + selectedBbox.h - handle / 2} width={handle} height={handle} fill="#ffffff" stroke={ACCENT} strokeWidth={1.5} vectorEffect="non-scaling-stroke" style={{ cursor: 'nwse-resize' }} onPointerDown={onResizePointerDown} />
+                    )}
+                  </g>
+                )}
+              </svg>
+            </div>
+          ) : (
+            <div className="flex h-full items-center justify-center text-sm text-dim">Loading canvas…</div>
+          )}
         </div>
+
+        {/* Inspector */}
+        <aside className="flex w-64 shrink-0 flex-col gap-4 overflow-y-auto border-l border-line p-3">
+          {selectedItem && form ? (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="text-[12.5px] font-medium text-dim">Shape</span>
+                <div className="flex gap-1">
+                  <Tip label="Duplicate">
+                    <button type="button" onClick={() => { const c = uid(); mutateOps.mutate([{ op: 'add', item: { ...form, id: c, x: round1(form.x + 16), y: round1(form.y + 16) } }]); setSelectedId(c); }} className="grid size-7 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"><Copy className="size-3.5" /></button>
+                  </Tip>
+                  <Tip label="Delete">
+                    <button type="button" onClick={() => { mutateOps.mutate([{ op: 'remove', id: form.id }]); setSelectedId(null); }} className="grid size-7 place-items-center rounded-md text-danger hover:bg-danger/10"><Trash2 className="size-3.5" /></button>
+                  </Tip>
+                </div>
+              </div>
+
+              {form.type === 'line' ? (
+                <>
+                  <FieldRow label="X1"><Input type="number" value={form.x1 ?? 0} onChange={(e) => patchForm({ x1: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+                  <FieldRow label="Y1"><Input type="number" value={form.y1 ?? 0} onChange={(e) => patchForm({ y1: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+                  <FieldRow label="X2"><Input type="number" value={form.x2 ?? 0} onChange={(e) => patchForm({ x2: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+                  <FieldRow label="Y2"><Input type="number" value={form.y2 ?? 0} onChange={(e) => patchForm({ y2: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+                </>
+              ) : (
+                <>
+                  <FieldRow label="X"><Input type="number" value={form.x} onChange={(e) => patchForm({ x: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+                  <FieldRow label="Y"><Input type="number" value={form.y} onChange={(e) => patchForm({ y: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+                  {form.type !== 'text' && (
+                    <>
+                      <FieldRow label="W"><Input type="number" value={form.w ?? 0} onChange={(e) => patchForm({ w: Math.max(1, Number(e.currentTarget.value) || 0) })} /></FieldRow>
+                      <FieldRow label="H"><Input type="number" value={form.h ?? 0} onChange={(e) => patchForm({ h: Math.max(1, Number(e.currentTarget.value) || 0) })} /></FieldRow>
+                    </>
+                  )}
+                  {form.type === 'rect' && <FieldRow label="Radius"><Input type="number" value={form.r ?? 0} onChange={(e) => patchForm({ r: Math.max(0, Number(e.currentTarget.value) || 0) })} /></FieldRow>}
+                </>
+              )}
+
+              {form.type === 'text' && (
+                <>
+                  <FieldRow label="Text"><Input value={form.text ?? ''} onChange={(e) => patchForm({ text: e.currentTarget.value })} /></FieldRow>
+                  <FieldRow label="Size"><Input type="number" value={form.size ?? 48} onChange={(e) => patchForm({ size: Math.max(4, Number(e.currentTarget.value) || 0) })} /></FieldRow>
+                  <FieldRow label="Weight">
+                    <select value={form.weight ?? 400} onChange={(e) => patchForm({ weight: Number(e.currentTarget.value) })} className="h-9 w-full rounded-[10px] border border-line-strong bg-sunken px-2 text-fg outline-none">
+                      {[300, 400, 500, 600, 700, 800].map((w) => <option key={w} value={w}>{w}</option>)}
+                    </select>
+                  </FieldRow>
+                  <FieldRow label="Font">
+                    <select value={form.font ?? doc?.fonts.sans} onChange={(e) => patchForm({ font: e.currentTarget.value })} className="h-9 w-full rounded-[10px] border border-line-strong bg-sunken px-2 text-fg outline-none">
+                      {(doc?.fonts ? [doc.fonts.display, doc.fonts.sans, doc.fonts.mono] : ['system-ui']).map((f) => <option key={f} value={f}>{f}</option>)}
+                    </select>
+                  </FieldRow>
+                </>
+              )}
+
+              {form.type !== 'image' && (
+                <>
+                  <ColorRow label="Fill" value={form.fill ?? null} onChange={(v) => patchForm({ fill: v })} />
+                  <ColorRow label="Stroke" value={form.stroke ?? null} onChange={(v) => patchForm({ stroke: v })} />
+                  <FieldRow label="Stroke width"><Input type="number" value={form.strokeWidth ?? 0} onChange={(e) => patchForm({ strokeWidth: Math.max(0, Number(e.currentTarget.value) || 0) })} /></FieldRow>
+                </>
+              )}
+
+              <FieldRow label="Opacity">
+                <input type="range" min={0} max={1} step={0.05} value={form.opacity} onChange={(e) => patchForm({ opacity: Number(e.currentTarget.value) })} className="w-full accent-[var(--accent)]" />
+              </FieldRow>
+              <FieldRow label="Rotate"><Input type="number" value={form.rotate} onChange={(e) => patchForm({ rotate: Number(e.currentTarget.value) || 0 })} /></FieldRow>
+            </>
+          ) : (
+            <p className="text-xs leading-relaxed text-faint">Select a shape to edit it, or pick a tool and draw on the canvas. Upload a picture to trace or use it as the mark.</p>
+          )}
+
+          <div className="border-t border-line pt-3">
+            <span className="text-[12.5px] font-medium text-dim">Canvas</span>
+            <div className="mt-2 grid gap-2">
+              <FieldRow label="Name"><Input value={brandName} onChange={(e) => setBrandName(e.currentTarget.value)} /></FieldRow>
+              <FieldRow label="Width"><Input type="number" value={doc?.width ?? 512} onChange={(e) => mutateOps.mutate([{ op: 'set', width: clamp(Number(e.currentTarget.value) || 512, CANVAS_MIN, CANVAS_MAX) }])} /></FieldRow>
+              <FieldRow label="Height"><Input type="number" value={doc?.height ?? 512} onChange={(e) => mutateOps.mutate([{ op: 'set', height: clamp(Number(e.currentTarget.value) || 512, CANVAS_MIN, CANVAS_MAX) }])} /></FieldRow>
+              <div className="flex items-center gap-2">
+                <input type="color" value={doc?.background || '#ffffff'} onChange={(e) => mutateOps.mutate([{ op: 'set', background: e.currentTarget.value }])} className="h-7 w-8 cursor-pointer rounded border border-line bg-transparent p-0.5" />
+                <button type="button" onClick={() => mutateOps.mutate([{ op: 'set', background: null }])} className="text-xs text-dim hover:text-fg">Transparent</button>
+              </div>
+            </div>
+          </div>
+
+          <p className="text-xs leading-relaxed text-faint">The agent can also edit this logo through chat. Ask it to draw, refine or generate a mark and the result lands on this canvas.</p>
+        </aside>
       </div>
     </div>
   );
 }
 
-function LockupCard({ label, caption, size, ground, color, svg, onClick }: {
-  label: string; caption: string; size: string; ground: string; color: string; svg: string; onClick: () => void;
-}) {
+function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="group grid gap-1.5 text-left">
-      <span className="grid aspect-[4/3] place-items-center overflow-hidden rounded-xl border border-line" style={{ background: ground }}>
-        {svg ? <img src={svgUrl(recolor(svg, color))} alt="" className={cn('object-contain', size)} draggable={false} /> : null}
-      </span>
-      <span className="flex items-baseline justify-between gap-1">
-        <span className="text-[10px] uppercase tracking-[0.12em] text-dim group-hover:text-fg">{label}</span>
-        <span className="truncate text-[10px] text-faint">{caption}</span>
-      </span>
-    </button>
+    <div className="grid gap-1">
+      <Label>{label}</Label>
+      {children}
+    </div>
+  );
+}
+
+function ColorRow({ label, value, onChange }: { label: string; value: string | null; onChange: (v: string | null) => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <Label>{label}</Label>
+      <div className="flex items-center gap-1.5">
+        <input type="color" value={value ?? '#111111'} onChange={(e) => onChange(e.currentTarget.value)} className="h-7 w-8 cursor-pointer rounded border border-line bg-transparent p-0.5" />
+        <button type="button" onClick={() => onChange(null)} className={cn('rounded px-1.5 py-0.5 text-[11px]', value === null ? 'bg-accent/15 text-accent' : 'text-dim hover:text-fg')}>none</button>
+      </div>
+    </div>
   );
 }

@@ -1538,6 +1538,51 @@ function createApi(app) {
     }
   });
 
+  // ── logo canvas: one document shared by the web editor and design_logo ──
+
+  add('GET', '/api/design/:id/logo/doc', ({ params }) => {
+    const conv = designConv(params.id);
+    const dir = design.ensureDir(conv.id);
+    return {
+      base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`,
+      doc: studio.logoDocument(dir),
+      svg: studio.logoSvgString(dir),
+      assets: studio.listAssets(dir),
+    };
+  });
+  add('PUT', '/api/design/:id/logo/doc', ({ params, body }) => {
+    const conv = designConv(params.id);
+    const dir = design.ensureDir(conv.id);
+    try {
+      const doc = studio.applyLogoOps(dir, body && body.ops);
+      app.broadcast({ t: 'design.changed', convId: conv.id });
+      return { ok: true, doc, svg: studio.logoSvgString(dir) };
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  });
+  add('POST', '/api/design/:id/logo/doc/save', async ({ params, body }) => {
+    const conv = designConv(params.id);
+    try {
+      const saved = await studio.saveLogoFromCanvas(design.ensureDir(conv.id), String((body && body.name) || '').trim() || 'logo');
+      app.broadcast({ t: 'design.changed', convId: conv.id });
+      return saved;
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  });
+  add('POST', '/api/design/:id/assets', ({ params, body }) => {
+    const conv = designConv(params.id);
+    const dir = design.ensureDir(conv.id);
+    try {
+      const saved = studio.saveUpload(dir, { name: body && body.name, data: body && body.data });
+      app.broadcast({ t: 'design.changed', convId: conv.id });
+      return saved;
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  });
+
   add('GET', '/api/design/:id/tokens', ({ params, query }) => {
     const conv = designConv(params.id);
     const dir = design.ensureDir(conv.id);

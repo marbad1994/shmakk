@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const dns = require('dns').promises;
+const store = require('./store');
 
 // Page file -> where it came from. Hidden like the version store, so the file
 // list and the version snapshots never see it.
@@ -289,6 +290,91 @@ function isHtml(type) {
   return /text\/html|application\/xhtml/i.test(type);
 }
 
+// ── sessions (cookies) ────────────────────────────────────────────────────
+//
+// Pages behind a login can only be captured with the browser signed in. The
+// sign-in window (login(), below) keeps writing Playwright's storage state for
+// the host while it is open, and every later capture of that host starts from
+// it. Cookies are secrets: one file per host, readable by this user only.
+
+function sessionsRoot() { return path.join(store.stateDir(), 'capture-sessions'); }
+
+function sessionFile(host) {
+  const name = String(host || '').toLowerCase().replace(/[^a-z0-9.-]+/g, '-');
+  return name ? path.join(sessionsRoot(), `${name}.json`) : null;
+}
+
+function readSession(host) {
+  const file = sessionFile(host);
+  if (!file) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (raw && Array.isArray(raw.cookies) && raw.cookies.length) return { cookies: raw.cookies, origins: Array.isArray(raw.origins) ? raw.origins : [] };
+  } catch { /* never signed in */ }
+  return null;
+}
+
+function writeSession(host, state) {
+  const file = sessionFile(host);
+  if (!file || !state || !Array.isArray(state.cookies) || !state.cookies.length) return false;
+  const body = JSON.stringify({ cookies: state.cookies, origins: state.origins || [], savedAt: Date.now() });
+  fs.mkdirSync(sessionsRoot(), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, body, { mode: 0o600 });
+  return true;
+}
+
+function forgetSession(host) {
+  const file = sessionFile(host);
+  if (!file) return false;
+  try { fs.unlinkSync(file); return true; } catch { return false; }
+}
+
+function sessions() {
+  let names = [];
+  try { names = fs.readdirSync(sessionsRoot()).filter((n) => n.endsWith('.json')); } catch { return []; }
+  return names.map((name) => {
+    const file = path.join(sessionsRoot(), name);
+    let cookies = 0;
+    let savedAt = 0;
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      cookies = Array.isArray(raw.cookies) ? raw.cookies.length : 0;
+      savedAt = raw.savedAt || fs.statSync(file).mtimeMs;
+    } catch { /* unreadable counts as signed out */ }
+    return { host: name.replace(/\.json$/, ''), cookies, savedAt: Math.round(savedAt) };
+  }).filter((s) => s.cookies).sort((a, b) => b.savedAt - a.savedAt);
+}
+
+function cookieFor(domain, host) {
+  const d = String(domain || '').toLowerCase().replace(/^\./, '');
+  if (!d || !host) return false;
+  return d === host || host.endsWith(`.${d}`);
+}
+
+/**
+ * Cookies the built-in browser already holds for a host.
+ *
+ * Signing in happens in the browser pane beside the chat: the same page the
+ * `browser` tool drives, with the person's own pointer and keyboard. Whatever
+ * that context holds for the host is therefore the freshest session there is,
+ * so it is copied into the per-host session file and used for this capture.
+ */
+async function liveSession(host) {
+  try {
+    const { ensurePage } = require('../browser');
+    const page = await ensurePage();
+    const jar = await page.context().cookies();
+    const mine = jar.filter((c) => cookieFor(c.domain, host));
+    if (!mine.length) return null;
+    writeSession(host, { cookies: mine });
+    return { cookies: mine, origins: [] };
+  } catch {
+    // No browser running, or a context that cannot be read. The session file
+    // still holds the last sign-in, which is what the caller falls back to.
+    return null;
+  }
+}
+
 async function snapshot(rawUrl) {
   const target = parseTarget(rawUrl);
   await assertPublicHost(target.hostname);
@@ -296,12 +382,14 @@ async function snapshot(rawUrl) {
 
   const browser = await pw.chromium.launch({ headless: true, args: ['--disable-dev-shm-usage'] });
   try {
+    const session = (await liveSession(target.hostname)) || readSession(target.hostname);
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       deviceScaleFactor: 1,
       serviceWorkers: 'block',
       userAgent: UA,
       locale: 'en-US',
+      ...(session ? { storageState: session } : {}),
     });
     await context.route('**/*', requestGuard());
     const page = await context.newPage();
@@ -336,10 +424,16 @@ async function snapshot(rawUrl) {
     const html = await page.evaluate(buildSnapshot, { css });
     if (html.length > MAX_HTML) throw new CaptureError('That page is too large to capture', 413);
 
+    // A thumbnail for the overview grid. Screenshot the top of the page, since
+    // the scroll above was only there to wake lazy images.
+    await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+    const shot = await page.screenshot({ type: 'png', animations: 'disabled' }).catch(() => null);
+
     return {
       url: /^https?:/i.test(finalUrl) ? finalUrl : target.href,
       title: (title || bareHost(target.hostname)).slice(0, 120),
       html,
+      shot,
       at: Date.now(),
     };
   } finally {
@@ -398,18 +492,39 @@ function save(dir, page) {
   const file = pickName(dir, meta, page.url);
   const note = `<!-- Captured from ${page.url} on ${new Date(page.at).toISOString()} -->\n`;
   fs.writeFileSync(path.join(dir, file), note + page.html);
-  meta.pages[file] = { url: page.url, title: page.title, at: page.at };
+  // The thumbnail sits next to its page and shares its name, which is how the
+  // overview finds it without another file of bookkeeping.
+  const shot = page.shot ? `${file.replace(/\.html?$/i, '')}.png` : null;
+  if (shot) fs.writeFileSync(path.join(dir, shot), page.shot);
+  const before = meta.pages[file] || {};
+  meta.pages[file] = { url: page.url, title: page.title, at: page.at, shot: shot || before.shot || null };
   writeMeta(dir, meta);
   return file;
+}
+
+/** Rename a captured page in the overview. The file keeps its name. */
+function rename(dir, file, title) {
+  const meta = readMeta(dir);
+  if (!meta.pages[file]) return null;
+  meta.pages[file].title = String(title || '').trim().slice(0, 120);
+  writeMeta(dir, meta);
+  return { file, url: meta.pages[file].url, title: meta.pages[file].title, at: meta.pages[file].at || 0, shot: meta.pages[file].shot || null };
 }
 
 function list(dir) {
   const meta = readMeta(dir);
   const pages = Object.entries(meta.pages)
     .filter(([file]) => fs.existsSync(path.join(dir, file)))
-    .map(([file, info]) => ({ file, url: info.url, title: info.title || '', at: info.at || 0 }))
+    .map(([file, info]) => {
+      const shot = info.shot && fs.existsSync(path.join(dir, info.shot)) ? info.shot : null;
+      return { file, url: info.url, title: info.title || '', at: info.at || 0, shot };
+    })
     .sort((a, b) => a.at - b.at);
   return { pages };
 }
 
-module.exports = { capture: snapshot, save, list, slugify, parseTarget, isPrivateAddress, CaptureError };
+module.exports = {
+  capture: snapshot, save, rename, list, slugify,
+  parseTarget, isPrivateAddress, assertPublicHost,
+  liveSession, sessions, forgetSession, CaptureError,
+};

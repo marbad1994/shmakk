@@ -10,6 +10,7 @@ import { Composer } from './Composer';
 import { Welcome } from './Welcome';
 import { RepoBar } from './RepoBar';
 import { DesignPreview } from './DesignPreview';
+import { CapturesView } from '@/components/design/CapturesView';
 import { CompareView } from './CompareView';
 import { VersionHistory } from './VersionHistory';
 import { FloatingChatPanel } from './FloatingChatPanel';
@@ -155,7 +156,7 @@ export function ChatView() {
   // only affordance that needs to stay, and it goes with the chat.
   const workspace = (
     <div className={cn('relative min-h-0 min-w-0 flex-1', mobile && mobileTab !== 'workspace' && 'hidden')}>
-      {pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} /> : pane === 'history' ? <VersionHistory convId={activeId} running={running} /> : pane === 'compare' ? <CompareView convId={activeId} running={running} /> : <DesignPreview convId={activeId} running={running} />}
+      {pane === 'captures' ? <CapturesView /> : pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} running={running} /> : pane === 'history' ? <VersionHistory convId={activeId} running={running} /> : pane === 'compare' ? <CompareView convId={activeId} running={running} /> : <DesignPreview convId={activeId} running={running} />}
     </div>
   );
 
@@ -167,7 +168,7 @@ export function ChatView() {
             label="Pane"
             value={mobileTab}
             onChange={setMobileTab}
-            options={[{ value: 'chat', label: 'chat' }, { value: 'workspace', label: pane === 'preview' ? 'preview' : pane === 'logo' ? 'logo' : pane === 'compare' ? 'compare' : pane === 'history' ? 'history' : 'system' }]}
+            options={[{ value: 'chat', label: 'chat' }, { value: 'workspace', label: pane === 'preview' ? 'preview' : pane === 'captures' ? 'captures' : pane === 'logo' ? 'logo' : pane === 'compare' ? 'compare' : pane === 'history' ? 'history' : 'system' }]}
           />
         </div>
       ) : null}

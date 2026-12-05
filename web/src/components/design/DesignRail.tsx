@@ -19,7 +19,6 @@ export function DesignRail() {
   const toggleSidebar = useApp((s) => s.toggleSidebar);
   const pane = useDesign((s) => s.pane);
   const setPane = useDesign((s) => s.setPane);
-  const setCaptureOpen = useDesign((s) => s.setCaptureOpen);
 
   const open = (target: DesignPane) => {
     if (view !== 'chat') setView('chat');
@@ -50,8 +49,8 @@ export function DesignRail() {
           <History />
         </button>
       </Tip>
-      <Tip label="Capture a page">
-        <button type="button" aria-label="Capture a page" onClick={() => setCaptureOpen(true)} className={item}>
+      <Tip label="Captured pages">
+        <button type="button" aria-label="Captured pages" aria-pressed={view === 'chat' && pane === 'captures'} onClick={() => open('captures')} className={cn(item, view === 'chat' && pane === 'captures' && on)}>
           <Globe />
         </button>
       </Tip>

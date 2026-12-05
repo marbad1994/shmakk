@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Save, Smartphone, Tablet } from 'lucide-react';
+import { ChevronDown, Code2, Copy, ExternalLink, FileCode, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Smartphone, Tablet } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn, copyText } from '@/lib/utils';
@@ -33,25 +33,15 @@ const clampZoom = (z: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.roun
 // Previewed file, shown in the toolbar without its extension.
 const fileLabel = (p: string) => (p.split('/').pop() || p).replace(/\.(html?|svg)$/i, '');
 
-/**
- * The vault is browsed by title, so a saved screen is named after what it is
- * (the conversation brief, plus the screen when there is more than one) rather
- * than `index.html`.
- */
-function artefactTitle(convTitle: string | undefined, file: string, screens: number, version: number | null) {
-  const screen = file.replace(/^.*\//, '').replace(/\.(html?|svg)$/i, '');
-  const brief = (convTitle || '').replace(/\s+/g, ' ').trim().slice(0, 72).replace(/\s+\S*$/, '');
-  const label = screens > 1 && screen && screen !== 'index' ? screen.replace(/[-_]+/g, ' ') : '';
-  const base = [brief, label].filter(Boolean).join(' · ') || screen || 'Design';
-  return version === null ? base : `${base} · v${version}`;
-}
-
 /** Live preview of a design conversation's files, with versions and device sizes. */
 export function DesignPreview({ convId, running }: { convId: string | null; running: boolean }) {
   const qc = useQueryClient();
   const tick = useApp((s) => (convId ? s.designTick[convId] || 0 : 0));
   const { data } = useQuery({ queryKey: ['design', convId, tick], queryFn: () => api.get<DesignData>(`/api/design/${convId}`), enabled: !!convId, placeholderData: (prev) => prev });
-  const [file, setFile] = useState<string | null>(null);
+  // The page on screen lives in the store: the header menu and the composer
+  // both read it.
+  const file = useDesign((s) => s.activeFile);
+  const setFile = useDesign((s) => s.setActiveFile);
   // Version shown in the preview (null = working copy). Shared with the history
   // pane, which is now the one place that picks a step.
   const version = useDesign((s) => s.previewVersion);
@@ -60,11 +50,9 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const [showCode, setShowCode] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [editMode, setEditMode] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
-  const convTitle = useApp((s) => s.convs.find((c) => c.id === convId)?.title);
   const slot = useHeaderSlot();
   const layout = useDesign((s) => s.layout);
   const setLayout = useDesign((s) => s.setLayout);
@@ -92,23 +80,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const saveFile = useMutation({
     mutationFn: ({ path, content }: { path: string; content: string }) => api.put(`/api/design/${convId}/file`, { path, content }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['design-file', convId] }); },
-    onError: (e: Error) => toast.error(e.message),
-  });
-
-  const saveArtefact = useMutation({
-    mutationFn: () => api.post('/api/artefacts', {
-      path: `${data?.dir || ''}/${version === null ? '' : `.versions/${version}/`}${current}`,
-      name: artefactTitle(convTitle, current || '', pages.length, version),
-      convId,
-      mode: 'design',
-      note: `${current}${version === null ? ' · saved from the canvas' : ` · version ${version}`}`,
-    }),
-    onSuccess: () => {
-      toast.success('Saved to Artefacts');
-      setSaved(true);
-      window.setTimeout(() => setSaved(false), 1800);
-      void qc.invalidateQueries({ queryKey: ['artefacts'] });
-    },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -147,7 +118,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   // A reload (design.changed tick, file switch, or edit toggle) invalidates any
   // selected element, so drop the selection.
   useEffect(() => { setSelection(null); }, [current, tick]);
-  useEffect(() => { setSaved(false); }, [convId, current, version]);
 
   // Ctrl/Cmd + wheel zooms the canvas. React attaches wheel handlers passively,
   // so the listener has to go on the element directly to stop the page scroll.
@@ -248,11 +218,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         </DropdownMenu>
       ) : null}
       <Tip label={showCode ? 'Show preview' : 'Show code'}><Button variant="ghost" size="icon-sm" aria-label="Toggle code" aria-pressed={showCode} onClick={() => setShowCode((v) => !v)} className={showCode ? 'bg-accent/10 text-accent' : undefined}><Code2 /></Button></Tip>
-      <Tip label={saved ? 'Saved to Artefacts' : 'Save this file as an artefact'}>
-        <Button variant="ghost" size="icon-sm" aria-label="Save as artefact" disabled={!current || !data || saveArtefact.isPending} onClick={() => saveArtefact.mutate()} className={saved ? 'text-accent' : undefined}>
-          {saved ? <Check /> : <Save />}
-        </Button>
-      </Tip>
       <Tip label="Open in a new tab"><Button variant="ghost" size="icon-sm" aria-label="Open in a new tab" onClick={() => src && window.open(src, '_blank', 'noopener')}><ExternalLink /></Button></Tip>
     </div>
   );
