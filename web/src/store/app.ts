@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { socket } from '@/lib/ws';
 import { modeInfo } from '@/lib/modes';
-import { MODE_IDS, windowMode } from '@/lib/windowMode';
+import { MODE_IDS, openModeWindow, windowMode } from '@/lib/windowMode';
 import { queryClient } from '@/lib/query';
 import { useDesign } from '@/store/design';
 import type { AskItem, AttachmentRef, Bootstrap, ConvMeta, ConvSnapshot, DocPane, EffortLevel, Features, Item, Mode, NodeInfo, Project, Provider, ServerMsg, Settings, SettingsPatch, Status, TunnelStatus, ViewId } from '@/lib/types';
@@ -426,10 +426,12 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     setMode(mode) {
-      // A detached window shows one space; send people to a window of their own
+      // A detached window shows one space; offer the other one a window of its own
       // instead of shuffling the space out from under this one.
       if (lockedMode && mode !== lockedMode) {
-        toast(`This window is ${modeInfo(lockedMode).label} only. File → New Window opens ${modeInfo(mode).label}.`);
+        toast(`This window is ${modeInfo(lockedMode).label} only.`, {
+          action: { label: `Open ${modeInfo(mode).label}`, onClick: () => openModeWindow(mode) },
+        });
         return;
       }
       localStorage.setItem('shmakk.mode', mode);
