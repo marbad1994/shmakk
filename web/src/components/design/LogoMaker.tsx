@@ -2,12 +2,13 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft, ChevronDown, Circle, Copy, Download, Eye, EyeOff, Image as ImageIcon, ImagePlus,
-  Layers, LayoutGrid, Lock, LockOpen, Minus, MousePointer2, Save, Sparkles, Square, Trash2, Type, X, ZoomIn, ZoomOut,
+  Layers, LayoutGrid, Lock, LockOpen, Minus, MousePointer2, Redo2, Save, Sparkles, Square, Trash2, Type, Undo2, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { designLogoDocPath, designLogoDocSavePath, designLogoVariantsPath, isConvId } from '@/lib/designApi';
 import { cn } from '@/lib/utils';
+import { boxesIntersect, diffOps, translatePatch, unionOfBoxes, type Box } from '@/lib/logoGeometry';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { Tip } from '@/components/ui/tooltip';
@@ -84,17 +85,20 @@ type Tool = 'select' | 'rect' | 'ellipse' | 'line' | 'text';
 
 type ResizeDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 type AlignEdge = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom';
-interface Box { x: number; y: number; w: number; h: number }
 
+// One gesture can move a whole selection, so a move carries every target.
 type Drag =
-  | { kind: 'move'; id: string; sx: number; sy: number; ox: number; oy: number; cx: number; cy: number }
+  | { kind: 'move'; ids: string[]; sx: number; sy: number; dx: number; dy: number }
   | { kind: 'resize'; id: string; dir: ResizeDir; sx: number; sy: number; x0: number; y0: number; w0: number; h0: number; box: Box; ratio: boolean }
-  | { kind: 'draw'; tool: Tool; sx: number; sy: number; cx: number; cy: number };
+  | { kind: 'draw'; tool: Tool; sx: number; sy: number; cx: number; cy: number }
+  | { kind: 'marquee'; sx: number; sy: number; cx: number; cy: number; mode: 'replace' | 'add' | 'subtract'; base: string[] };
 
 type ResizeDrag = Extract<Drag, { kind: 'resize' }>;
 
 const CANVAS_MIN = 64;
 const CANVAS_MAX = 4096;
+// Below this, a drag on empty canvas counts as a click and clears the selection.
+const MARQUEE_MIN = 3;
 
 const RESIZE_HANDLES: { dir: ResizeDir; fx: 0 | 0.5 | 1; fy: 0 | 0.5 | 1; cursor: string }[] = [
   { dir: 'nw', fx: 0, fy: 0, cursor: 'nwse-resize' },
@@ -356,7 +360,16 @@ function drawPreview(tool: Tool, sx: number, sy: number, cx: number, cy: number,
 export function LogoMaker({ convId }: { convId: string | null }) {
   const tick = useApp((s) => (convId ? s.designTick[convId] || 0 : 0));
   const [tool, setTool] = useState<Tool>('select');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Multi-select lives in an array. Every single-item path (inspector, resize
+  // handles, form sync) reads `selectedId`, which is set only when exactly one
+  // layer is selected, so those paths keep working untouched.
+  const [selection, setSelection] = useState<string[]>([]);
+  const selectedId = selection.length === 1 ? selection[0] : null;
+  const selectOnly = (id: string | null) => setSelection(id ? [id] : []);
+  const toggleSelection = (id: string) => setSelection((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  // Undo and redo are snapshots of the item list, diffed into ops when used.
+  const [history, setHistory] = useState<{ items: LogoItem[]; variantId: string | null }[]>([]);
+  const [future, setFuture] = useState<{ items: LogoItem[]; variantId: string | null }[]>([]);
   const [zoom, setZoom] = useState(1);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -468,14 +481,62 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     };
   };
 
-  const commit = (ops: unknown[]) => mutateOps.mutate({ ops, variantId: activeVariantId });
+  const HISTORY_MAX = 60;
+  const snapshot = () => (doc ? { items: doc.items.map((i) => ({ ...i })), variantId: activeVariantId } : null);
+
+  // A different canvas (base or a variant) gets a fresh history.
+  useEffect(() => { setHistory([]); setFuture([]); }, [activeVariantId, convId]);
+
+  // Every mutation records where it started, so one gesture is one undo step.
+  const remember = () => {
+    const s = snapshot();
+    if (!s) return;
+    setHistory((h) => {
+      const top = h[h.length - 1];
+      if (top && top.variantId === s.variantId && JSON.stringify(top.items) === JSON.stringify(s.items)) return h;
+      return [...h, s].slice(-HISTORY_MAX);
+    });
+    setFuture([]);
+  };
+
+  const commit = (ops: unknown[]) => {
+    remember();
+    mutateOps.mutate({ ops, variantId: activeVariantId });
+  };
   const updateItem = (id: string, patch: Record<string, unknown>) => commit([{ op: 'update', id, patch }]);
+
+  const travel = (to: { items: LogoItem[]; variantId: string | null }) => {
+    if (!doc) return;
+    const ops = diffOps(doc.items, to.items);
+    if (ops.length) mutateOps.mutate({ ops, variantId: activeVariantId });
+    setSelection((s) => s.filter((id) => to.items.some((i) => i.id === id)));
+  };
+
+  const undo = () => {
+    const prev = history[history.length - 1];
+    if (!prev || mutateOps.isPending) return;
+    const now = snapshot();
+    if (!now || now.variantId !== prev.variantId) return;
+    setHistory((h) => h.slice(0, -1));
+    setFuture((f) => [...f, now].slice(-HISTORY_MAX));
+    travel(prev);
+  };
+
+  const redo = () => {
+    const next = future[future.length - 1];
+    if (!next || mutateOps.isPending) return;
+    const now = snapshot();
+    if (!now || now.variantId !== next.variantId) return;
+    setFuture((f) => f.slice(0, -1));
+    setHistory((h) => [...h, now].slice(-HISTORY_MAX));
+    travel(next);
+  };
 
   const onMove = (e: PointerEvent) => {
     const d = dragRef.current;
     if (!d) return;
     const p = toCanvas(e);
-    if (d.kind === 'move') setDrag({ ...d, cx: p.x - d.sx + d.ox, cy: p.y - d.sy + d.oy });
+    if (d.kind === 'move') setDrag({ ...d, dx: p.x - d.sx, dy: p.y - d.sy });
     else if (d.kind === 'resize') setDrag({ ...d, box: resizeBox(d, p.x, p.y) });
     else setDrag({ ...d, cx: p.x, cy: p.y });
   };
@@ -489,13 +550,30 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     setDrag(null);
     const p = toCanvas(e);
     if (d.kind === 'move') {
-      const nx = round1(p.x - d.sx + d.ox);
-      const ny = round1(p.y - d.sy + d.oy);
-      if (Math.abs(nx - d.ox) > 0.01 || Math.abs(ny - d.oy) > 0.01) updateItem(d.id, { x: nx, y: ny });
+      const dx = round1(p.x - d.sx);
+      const dy = round1(p.y - d.sy);
+      if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+        const items = doc?.items ?? [];
+        const ops = d.ids.flatMap((id) => {
+          const it = items.find((i) => i.id === id);
+          return it && !it.locked ? [{ op: 'update', id, patch: translatePatch(it, dx, dy) }] : [];
+        });
+        if (ops.length) commit(ops);
+      }
     } else if (d.kind === 'resize') {
       updateItem(d.id, { ...resizeBox(d, p.x, p.y) });
     } else if (d.kind === 'draw') {
       finishDraw(d.tool, d.sx, d.sy, p.x, p.y);
+    } else {
+      // Marquee: intersect on boxes, skip what cannot be edited, honour keys.
+      const box = { x: Math.min(d.sx, p.x), y: Math.min(d.sy, p.y), w: Math.abs(p.x - d.sx), h: Math.abs(p.y - d.sy) };
+      const tiny = box.w < MARQUEE_MIN && box.h < MARQUEE_MIN;
+      const hits = tiny
+        ? []
+        : (doc?.items ?? []).filter((i) => !i.hidden && !i.locked && boxesIntersect(box, bboxOf(i))).map((i) => i.id);
+      if (d.mode === 'add') setSelection([...d.base, ...hits.filter((id) => !d.base.includes(id))]);
+      else if (d.mode === 'subtract') setSelection(d.base.filter((id) => !hits.includes(id)));
+      else setSelection(hits);
     }
   };
 
@@ -509,15 +587,32 @@ export function LogoMaker({ convId }: { convId: string | null }) {
   const onItemPointerDown = (e: React.PointerEvent, item: LogoItem) => {
     if (tool !== 'select') return;
     e.stopPropagation();
-    setSelectedId(item.id);
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    let targets: string[];
+    if (additive) {
+      targets = selection.includes(item.id) ? selection.filter((x) => x !== item.id) : [...selection, item.id];
+      setSelection(targets);
+      if (!targets.includes(item.id)) return; // toggled off, nothing to drag
+    } else if (selection.length > 1 && selection.includes(item.id)) {
+      targets = selection; // keep the group together and drag it as one
+    } else {
+      targets = [item.id];
+      setSelection(targets);
+    }
     if (item.locked) return;
+    const items = doc?.items ?? [];
+    const ids = targets.filter((id) => !items.find((i) => i.id === id)?.locked);
+    if (!ids.length) return;
     const p = toCanvas(e);
-    start({ kind: 'move', id: item.id, sx: p.x, sy: p.y, ox: item.x, oy: item.y, cx: item.x, cy: item.y });
+    start({ kind: 'move', ids, sx: p.x, sy: p.y, dx: 0, dy: 0 });
   };
 
   const onCanvasPointerDown = (e: React.PointerEvent) => {
     if (tool === 'select') {
-      setSelectedId(null);
+      // Empty canvas starts a marquee: shift adds, alt subtracts, a click clears.
+      const p = toCanvas(e);
+      const mode = e.altKey ? 'subtract' : e.shiftKey || e.metaKey || e.ctrlKey ? 'add' : 'replace';
+      start({ kind: 'marquee', sx: p.x, sy: p.y, cx: p.x, cy: p.y, mode, base: selection });
       return;
     }
     const p = toCanvas(e);
@@ -530,7 +625,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
           size: Math.round((doc?.height ?? 512) / 8), fill: newFill || '#111111', font: doc?.fonts?.display ?? 'Inter, system-ui, sans-serif', weight: 600,
         },
       }]);
-      setSelectedId(id);
+      selectOnly(id);
       setTool('select');
       return;
     }
@@ -549,7 +644,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
       : t === 'ellipse' ? { ...common, type: 'ellipse' as const, w: round1(w), h: round1(h) }
         : { ...common, type: 'line' as const, x1: round1(sx), y1: round1(sy), x2: round1(cx), y2: round1(cy), fill: null };
     commit([{ op: 'add', item }]);
-    setSelectedId(id);
+    selectOnly(id);
     setTool('select');
   };
 
@@ -568,65 +663,67 @@ export function LogoMaker({ convId }: { convId: string | null }) {
   };
 
   const duplicateSelected = () => {
-    const src = form ?? selectedItem;
-    if (!src) return;
-    const id = uid();
-    const copy: LogoItem = { ...src, id, x: round1(src.x + 16), y: round1(src.y + 16), label: src.label ? `${src.label} copy` : '' };
-    if (src.type === 'line') {
-      copy.x1 = round1((src.x1 ?? 0) + 16);
-      copy.x2 = round1((src.x2 ?? 0) + 16);
-      copy.y1 = round1((src.y1 ?? 0) + 16);
-      copy.y2 = round1((src.y2 ?? 0) + 16);
-    }
-    commit([{ op: 'add', item: copy }]);
-    setSelectedId(id);
+    const srcs = (doc?.items ?? []).filter((i) => selection.includes(i.id));
+    if (!srcs.length) return;
+    const copies = srcs.map((src) => {
+      const copy: LogoItem = { ...src, id: uid(), x: round1(src.x + 16), y: round1(src.y + 16), label: src.label ? `${src.label} copy` : '' };
+      if (src.type === 'line') {
+        copy.x1 = round1((src.x1 ?? 0) + 16);
+        copy.x2 = round1((src.x2 ?? 0) + 16);
+        copy.y1 = round1((src.y1 ?? 0) + 16);
+        copy.y2 = round1((src.y2 ?? 0) + 16);
+      }
+      return copy;
+    });
+    commit(copies.map((item) => ({ op: 'add', item })));
+    setSelection(copies.map((c) => c.id));
   };
 
   const removeSelected = () => {
-    if (!selectedId) return;
-    commit([{ op: 'remove', id: selectedId }]);
-    setSelectedId(null);
+    const items = doc?.items ?? [];
+    const ids = selection.filter((id) => !items.find((i) => i.id === id)?.locked);
+    if (!ids.length) return;
+    commit(ids.map((id) => ({ op: 'remove', id })));
+    setSelection([]);
   };
 
+  const setSelectionFill = (fill: string) => {
+    const ids = (doc?.items ?? [])
+      .filter((i) => selection.includes(i.id) && !i.locked && i.type !== 'image')
+      .map((i) => i.id);
+    if (!ids.length) return;
+    commit(ids.map((id) => ({ op: 'update', id, patch: { fill } })));
+  };
+
+  // One selected item aligns to the canvas; several align to their shared box.
   const alignSelected = (edge: AlignEdge) => {
-    const it = form ?? selectedItem;
-    if (!it || !doc) return;
-    const b = bboxOf(it);
-    const target = { x: b.x, y: b.y };
-    if (edge === 'left') target.x = 0;
-    if (edge === 'hcenter') target.x = (doc.width - b.w) / 2;
-    if (edge === 'right') target.x = doc.width - b.w;
-    if (edge === 'top') target.y = 0;
-    if (edge === 'vcenter') target.y = (doc.height - b.h) / 2;
-    if (edge === 'bottom') target.y = doc.height - b.h;
-    const dx = target.x - b.x;
-    const dy = target.y - b.y;
-    if (it.type === 'line') {
-      updateItem(it.id, {
-        x1: round1((it.x1 ?? 0) + dx), x2: round1((it.x2 ?? 0) + dx),
-        y1: round1((it.y1 ?? 0) + dy), y2: round1((it.y2 ?? 0) + dy),
-        x: round1(it.x + dx), y: round1(it.y + dy),
-      });
-    } else {
-      updateItem(it.id, { x: round1(it.x + dx), y: round1(it.y + dy) });
-    }
+    if (!doc) return;
+    const targets = doc.items.filter((i) => selection.includes(i.id) && !i.locked);
+    const box = unionOfBoxes(targets.map(bboxOf));
+    if (!targets.length || !box) return;
+    let x = box.x;
+    let y = box.y;
+    if (edge === 'left') x = 0;
+    if (edge === 'hcenter') x = (doc.width - box.w) / 2;
+    if (edge === 'right') x = doc.width - box.w;
+    if (edge === 'top') y = 0;
+    if (edge === 'vcenter') y = (doc.height - box.h) / 2;
+    if (edge === 'bottom') y = doc.height - box.h;
+    const dx = x - box.x;
+    const dy = y - box.y;
+    if (!dx && !dy) return;
+    commit(targets.map((it) => ({ op: 'update', id: it.id, patch: translatePatch(it, dx, dy) })));
   };
 
   const centerSelected = () => {
-    const it = form ?? selectedItem;
-    if (!it || !doc) return;
-    const b = bboxOf(it);
-    const dx = (doc.width - b.w) / 2 - b.x;
-    const dy = (doc.height - b.h) / 2 - b.y;
-    if (it.type === 'line') {
-      updateItem(it.id, {
-        x1: round1((it.x1 ?? 0) + dx), x2: round1((it.x2 ?? 0) + dx),
-        y1: round1((it.y1 ?? 0) + dy), y2: round1((it.y2 ?? 0) + dy),
-        x: round1(it.x + dx), y: round1(it.y + dy),
-      });
-    } else {
-      updateItem(it.id, { x: round1(it.x + dx), y: round1(it.y + dy) });
-    }
+    if (!doc) return;
+    const targets = doc.items.filter((i) => selection.includes(i.id) && !i.locked);
+    const box = unionOfBoxes(targets.map(bboxOf));
+    if (!targets.length || !box) return;
+    const dx = (doc.width - box.w) / 2 - box.x;
+    const dy = (doc.height - box.h) / 2 - box.y;
+    if (!dx && !dy) return;
+    commit(targets.map((it) => ({ op: 'update', id: it.id, patch: translatePatch(it, dx, dy) })));
   };
 
   const reorder = (id: string, to: number) => commit([{ op: 'reorder', id, to }]);
@@ -641,7 +738,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
     const h = round1(dims.h * scale);
     const id = uid();
     commit([{ op: 'add', item: { id, type: 'image', href: saved.path, x: round1((doc.width - w) / 2), y: round1((doc.height - h) / 2), w, h, opacity: 1, rotate: 0 } }]);
-    setSelectedId(id);
+    selectOnly(id);
   }
 
   // Exports follow the canvas in view: base logo, or the variant being edited.
@@ -678,41 +775,57 @@ export function LogoMaker({ convId }: { convId: string | null }) {
   const displayDoc = useMemo(() => {
     if (!doc) return null;
     if (!drag) return doc;
-    if (drag.kind === 'move') return { ...doc, items: doc.items.map((i) => (i.id === drag.id ? { ...i, x: drag.cx, y: drag.cy } : i)) };
+    if (drag.kind === 'move') {
+      const ids = new Set(drag.ids);
+      return { ...doc, items: doc.items.map((i) => (ids.has(i.id) ? { ...i, ...translatePatch(i, drag.dx, drag.dy) } : i)) };
+    }
     if (drag.kind === 'resize') return { ...doc, items: doc.items.map((i) => (i.id === drag.id ? { ...i, ...drag.box } : i)) };
     return doc;
   }, [doc, drag]);
 
-  const liveSelected = displayDoc && selectedId ? displayDoc.items.find((i) => i.id === selectedId) ?? null : null;
-  const overlayBox = liveSelected ? bboxOf(liveSelected) : null;
+  const liveSelected = displayDoc ? displayDoc.items.filter((i) => selection.includes(i.id) && !i.hidden) : [];
+  const overlayBoxes = liveSelected.map(bboxOf);
+  const overlayBox = unionOfBoxes(overlayBoxes);
+  const multi = liveSelected.length > 1;
+  const marqueeBox = drag?.kind === 'marquee'
+    ? { x: Math.min(drag.sx, drag.cx), y: Math.min(drag.sy, drag.cy), w: Math.abs(drag.cx - drag.sx), h: Math.abs(drag.cy - drag.sy) }
+    : null;
   const drawing = drag?.kind === 'draw' ? drawPreview(drag.tool, drag.sx, drag.sy, drag.cx, drag.cy, newFill, newStroke, newStroke ? 2 : 0) : null;
 
   const patchForm = (p: Partial<LogoItem>) => setForm((f) => (f ? { ...f, ...p } : f));
-  const canResize = !!selectedItem && (selectedItem.type === 'rect' || selectedItem.type === 'ellipse' || selectedItem.type === 'image');
-  const showOverlay = tool === 'select' && !!selectedItem && !selectedItem.hidden && !!overlayBox;
+  const canResize = !multi && !!selectedItem && (selectedItem.type === 'rect' || selectedItem.type === 'ellipse' || selectedItem.type === 'image');
+  const showOverlay = tool === 'select' && liveSelected.length > 0 && !!overlayBox;
 
-  // Keyboard: nudge, delete, duplicate, escape. Ignored while typing.
+  // Keyboard: undo/redo, select all, nudge, delete, duplicate, escape.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-      if (!selectedId) return;
-      if (e.key === 'Escape') { setSelectedId(null); return; }
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+      if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+      if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setSelection((doc?.items ?? []).filter((i) => !i.hidden && !i.locked).map((i) => i.id));
+        return;
+      }
+      if (!selection.length) return;
+      if (e.key === 'Escape') { setSelection([]); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeSelected(); return; }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); return; }
+      if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); return; }
       if (e.key.startsWith('Arrow')) {
-        const cur = doc?.items.find((i) => i.id === selectedId);
-        if (!cur || cur.locked) return;
+        const targets = (doc?.items ?? []).filter((i) => selection.includes(i.id) && !i.locked);
+        if (!targets.length) return;
         e.preventDefault();
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        updateItem(selectedId, { x: round1(cur.x + dx), y: round1(cur.y + dy) });
+        commit(targets.map((it) => ({ op: 'update', id: it.id, patch: translatePatch(it, dx, dy) })));
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedId, doc]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selection, doc, history, future]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!isConvId(convId)) {
     return <StartDesign what="The logo maker" />;
@@ -720,6 +833,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
 
   const ordered = doc ? [...doc.items].map((it, i) => ({ it, i })).reverse() : [];
   const selBox = overlayBox;
+  const primaryFill = liveSelected[0]?.fill ?? null;
   const zoomW = (doc?.width ?? 0) * zoom;
   const zoomH = (doc?.height ?? 0) * zoom;
 
@@ -751,7 +865,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
             <button
               type="button"
               aria-label="Back to the base logo"
-              onClick={() => { setActiveVariantId(null); setSelectedId(null); }}
+              onClick={() => { setActiveVariantId(null); setSelection([]); }}
               className="shrink-0 rounded p-0.5 hover:bg-hover"
             >
               <ArrowLeft className="size-3.5" />
@@ -776,6 +890,29 @@ export function LogoMaker({ convId }: { convId: string | null }) {
             </Tip>
           );
         })}
+        <span className="mx-1 h-5 w-px bg-line" />
+        <Tip label="Undo (Ctrl+Z)">
+          <button
+            type="button"
+            aria-label="Undo"
+            onClick={undo}
+            disabled={!history.length}
+            className="grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent"
+          >
+            <Undo2 className="size-4" />
+          </button>
+        </Tip>
+        <Tip label="Redo (Ctrl+Shift+Z)">
+          <button
+            type="button"
+            aria-label="Redo"
+            onClick={redo}
+            disabled={!future.length}
+            className="grid size-8 place-items-center rounded-lg text-dim hover:bg-hover hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent"
+          >
+            <Redo2 className="size-4" />
+          </button>
+        </Tip>
         <span className="mx-1 h-5 w-px bg-line" />
         <Tip label="Fill colour for new shapes">
           <input type="color" value={newFill} onChange={(e) => setNewFill(e.currentTarget.value)} className="h-7 w-8 cursor-pointer rounded border border-line bg-transparent p-0.5" />
@@ -817,7 +954,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
           activeVariantId={activeVariantId}
           busy={regenerate.isPending}
           canRegenerate={!!rootDoc && rootDoc.items.length > 0}
-          onEdit={(id) => { setActiveVariantId(id); setSelectedId(null); setView('canvas'); }}
+          onEdit={(id) => { setActiveVariantId(id); setSelection([]); setView('canvas'); }}
           onRegenerate={() => regenerate.mutate()}
         />
       ) : (
@@ -832,7 +969,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
               {ordered.length === 0 ? (
                 <p className="px-2 py-3 text-[12px] text-faint">No layers yet. Draw a shape or add text.</p>
               ) : ordered.map(({ it, i }) => {
-                const active = it.id === selectedId;
+                const active = selection.includes(it.id);
                 return (
                   <div
                     key={it.id}
@@ -841,7 +978,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
                     onDragEnd={() => setLayerDragId(null)}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => { e.preventDefault(); if (layerDragId && layerDragId !== it.id) reorder(layerDragId, i); setLayerDragId(null); }}
-                    onClick={() => setSelectedId(it.id)}
+                    onClick={(e) => { if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelection(it.id); else selectOnly(it.id); }}
                     className={cn(
                       'group flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[12.5px]',
                       active ? 'bg-accent/15 text-fg' : 'text-dim hover:bg-hover hover:text-fg',
@@ -914,12 +1051,28 @@ export function LogoMaker({ convId }: { convId: string | null }) {
                   {drawing && <ItemShape item={drawing} base={base} cursor="crosshair" />}
                 </svg>
 
+                {marqueeBox ? (
+                  <div
+                    className="pointer-events-none absolute border border-[var(--accent)] bg-[var(--accent)]/10"
+                    style={{ left: marqueeBox.x * zoom, top: marqueeBox.y * zoom, width: Math.max(1, marqueeBox.w * zoom), height: Math.max(1, marqueeBox.h * zoom) }}
+                  />
+                ) : null}
+
                 {showOverlay && selBox ? (
                   <div className="pointer-events-none absolute inset-0">
-                    <div
-                      className="absolute border-[1.5px] border-[var(--accent)]"
-                      style={{ left: selBox.x * zoom, top: selBox.y * zoom, width: Math.max(1, selBox.w * zoom), height: Math.max(1, selBox.h * zoom) }}
-                    />
+                    {overlayBoxes.map((b, idx) => (
+                      <div
+                        key={`sel-${idx}`}
+                        className="absolute border-[1.5px] border-[var(--accent)]"
+                        style={{ left: b.x * zoom, top: b.y * zoom, width: Math.max(1, b.w * zoom), height: Math.max(1, b.h * zoom) }}
+                      />
+                    ))}
+                    {multi ? (
+                      <div
+                        className="absolute border-[1.5px] border-dashed border-[var(--accent)]"
+                        style={{ left: selBox.x * zoom, top: selBox.y * zoom, width: Math.max(1, selBox.w * zoom), height: Math.max(1, selBox.h * zoom) }}
+                      />
+                    ) : null}
                     {canResize && !selectedItem?.locked ? RESIZE_HANDLES.map((h) => (
                       <div
                         key={h.dir}
@@ -955,11 +1108,11 @@ export function LogoMaker({ convId }: { convId: string | null }) {
                       ))}
                       <span className="mx-0.5 h-4 w-px bg-line" />
                       <label title="Fill colour" className="relative grid size-6 cursor-pointer place-items-center rounded-md border border-line">
-                        <span className="size-3.5 rounded-sm" style={{ background: selectedItem?.fill ?? 'transparent' }} />
+                        <span className="size-3.5 rounded-sm" style={{ background: primaryFill ?? 'transparent' }} />
                         <input
                           type="color"
-                          value={/^#[0-9a-f]{6}$/i.test(selectedItem?.fill ?? '') ? selectedItem!.fill! : '#111111'}
-                          onChange={(e) => selectedItem && updateItem(selectedItem.id, { fill: e.currentTarget.value })}
+                          value={/^#[0-9a-f]{6}$/i.test(primaryFill ?? '') ? primaryFill! : '#111111'}
+                          onChange={(e) => setSelectionFill(e.currentTarget.value)}
                           className="absolute inset-0 cursor-pointer opacity-0"
                           aria-label="Fill colour"
                         />
@@ -972,7 +1125,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
                       className="absolute rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white shadow-sm"
                       style={{ left: (selBox.x + selBox.w / 2) * zoom, top: (selBox.y + selBox.h) * zoom + 6, transform: 'translateX(-50%)' }}
                     >
-                      {Math.round(selBox.w)} × {Math.round(selBox.h)}
+                      {multi ? `${liveSelected.length} layers` : `${Math.round(selBox.w)} × ${Math.round(selBox.h)}`}
                     </div>
                   </div>
                 ) : null}
@@ -986,12 +1139,12 @@ export function LogoMaker({ convId }: { convId: string | null }) {
         {/* Inspector */}
         <aside className="flex w-[268px] shrink-0 flex-col gap-2 overflow-y-auto border-l border-line p-3">
           <div className="flex items-center justify-between">
-            <span className="text-[12.5px] font-medium text-dim">{selectedItem ? 'Selection' : 'Canvas'}</span>
-            {selectedItem ? (
+            <span className="text-[12.5px] font-medium text-dim">{selectedItem ? 'Selection' : selection.length > 1 ? `${selection.length} layers` : 'Canvas'}</span>
+            {selection.length > 0 ? (
               <div className="flex items-center gap-1">
                 <Tip label="Duplicate"><button type="button" aria-label="Duplicate" onClick={duplicateSelected} className="grid size-6 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"><Copy className="size-3.5" /></button></Tip>
                 <Tip label="Delete"><button type="button" aria-label="Delete" onClick={removeSelected} className="grid size-6 place-items-center rounded-md text-danger hover:bg-danger/10"><Trash2 className="size-3.5" /></button></Tip>
-                <Tip label="Deselect"><button type="button" aria-label="Deselect" onClick={() => setSelectedId(null)} className="grid size-6 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"><X className="size-3.5" /></button></Tip>
+                <Tip label="Deselect"><button type="button" aria-label="Deselect" onClick={() => setSelection([])} className="grid size-6 place-items-center rounded-md text-dim hover:bg-hover hover:text-fg"><X className="size-3.5" /></button></Tip>
               </div>
             ) : null}
           </div>
@@ -1097,6 +1250,33 @@ export function LogoMaker({ convId }: { convId: string | null }) {
                 </div>
               </Section>
             </>
+          ) : selection.length > 1 ? (
+            <Section title="Selection" action={<span className="text-[11px] text-faint">{selection.length} layers</span>}>
+              <div className="flex flex-col gap-1">
+                {liveSelected.slice(0, 6).map((it) => (
+                  <div key={it.id} className="flex items-center gap-1.5 text-[11.5px] text-dim">
+                    <span className="shrink-0 text-faint"><TypeIcon type={it.type} /></span>
+                    <span className="min-w-0 flex-1 truncate">{layerLabel(it)}</span>
+                    {it.locked ? <Lock className="size-3 text-faint" /> : null}
+                  </div>
+                ))}
+                {liveSelected.length > 6 ? <div className="text-[11px] text-faint">and {liveSelected.length - 6} more</div> : null}
+              </div>
+              <div className="flex items-center gap-1">
+                {(['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'] as AlignEdge[]).map((edge) => (
+                  <Tip key={edge} label={`Align ${edge}`}>
+                    <button type="button" aria-label={`Align ${edge}`} onClick={() => alignSelected(edge)} className="grid size-7 flex-1 place-items-center rounded-md border border-line-strong text-dim hover:bg-hover hover:text-fg">
+                      <AlignGlyph edge={edge} />
+                    </button>
+                  </Tip>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button type="button" onClick={centerSelected} className="h-7 rounded-[8px] border border-line-strong text-[11px] text-dim hover:text-fg">Center all</button>
+                <button type="button" onClick={removeSelected} className="h-7 rounded-[8px] border border-danger/40 text-[11px] text-danger hover:bg-danger/10">Delete all</button>
+              </div>
+              <p className="text-[11px] leading-relaxed text-faint">Align works inside the selection when more than one layer is picked. Drag any of them to move the set.</p>
+            </Section>
           ) : null}
 
           <Section title="Canvas">
@@ -1135,6 +1315,7 @@ export function LogoMaker({ convId }: { convId: string | null }) {
       {/* Status bar */}
       <div className="flex items-center gap-3 border-t border-line px-3 py-1 text-[11px] tabular-nums text-faint">
         <span>{doc?.items.length ?? 0} layers</span>
+        {selection.length > 1 ? <span className="text-dim">{selection.length} selected</span> : null}
         {selBox ? (
           <span className="text-dim">
             X {Math.round(selBox.x)} · Y {Math.round(selBox.y)} · {Math.round(selBox.w)} × {Math.round(selBox.h)}
