@@ -30,6 +30,7 @@ describe('logo canvas geometry', () => {
     expect(boxesIntersect(sweep, { x: 40, y: 40, w: 20, h: 20 })).toBe(true);
     expect(boxesIntersect(sweep, { x: 60, y: 20, w: 10, h: 10 })).toBe(false);
     expect(boxesIntersect(sweep, { x: 50, y: 20, w: 10, h: 10 })).toBe(false); // touching only
+    expect(boxesIntersect(sweep, { x: 25, y: 30, w: 40, h: 0 })).toBe(true); // a horizontal line
   });
 
   it('moves a line by its endpoints', () => {

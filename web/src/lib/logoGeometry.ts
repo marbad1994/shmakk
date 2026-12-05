@@ -45,9 +45,14 @@ export function unionOfBoxes(boxes: Box[]): Box | null {
   return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
 }
 
-/** Touching edges do not count, so a zero-height line is never caught twice. */
+/**
+ * Touching edges do not count, but a straight line has a zero height (or a zero
+ * width) and still has to be catchable, so degenerate boxes grow to one pixel.
+ */
 export function boxesIntersect(a: Box, b: Box): boolean {
-  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  const w = Math.max(b.w, 1);
+  const h = Math.max(b.h, 1);
+  return a.x < b.x + w && a.x + a.w > b.x && a.y < b.y + h && a.y + a.h > b.y;
 }
 
 /**
