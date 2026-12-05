@@ -5,6 +5,7 @@ interface ShmakkDesktopBridge {
   version: string;
   pickFolder(): Promise<string | null>;
   openExternal(url: string): void;
+  openMode(mode: string): void;
   onMenu(handler: (action: string) => void): () => void;
 }
 interface Window {

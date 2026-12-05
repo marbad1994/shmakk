@@ -4,12 +4,13 @@
 
 import type { ReactNode } from 'react';
 import {
-  Activity, BookOpen, Code2, GitBranch, MessageCircle, Palette, Workflow, Brain, Bug, CircleHelp, Cpu, Eraser, FileDiff, FolderOpen, Gauge, History, ListChecks,
+  Activity, AppWindow, BookOpen, Code2, GitBranch, MessageCircle, Palette, Workflow, Brain, Bug, CircleHelp, Cpu, Eraser, FileDiff, FolderOpen, Gauge, History, ListChecks,
   MessageSquarePlus, Mic, MonitorPlay, Moon, PanelRight, Globe, Plug, Power, ScrollText, Search, Settings, ShieldCheck, Sparkles, SquareTerminal,
   TerminalSquare, Users, Wand2, Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from './api';
+import { openModeWindow } from './windowMode';
 import type { ViewId } from './types';
 import { chooseWorkspace, useApp } from '@/store/app';
 
@@ -51,6 +52,7 @@ export const COMMANDS: Command[] = [
   { id: 'mode-code', slash: 'code', title: 'Switch to Code', hint: 'The agent in your workspace', group: 'Go to', icon: <Code2 />, run: () => app().setMode('code') },
   { id: 'mode-design', slash: 'design', title: 'Switch to Design', hint: 'Build interfaces with a live preview', group: 'Go to', icon: <Palette />, run: () => app().setMode('design') },
   { id: 'mode-cowork', slash: 'cowork', title: 'Switch to Cowork', hint: 'Tasks, automations and schedules', group: 'Go to', icon: <Workflow />, run: () => app().setMode('cowork') },
+  { id: 'detach', slash: 'detach', title: 'Open this space in its own window', hint: 'One space per window, so two spaces can sit side by side', group: 'Go to', icon: <AppWindow />, run: () => openModeWindow(app().mode) },
   { id: 'v-automations', slash: 'automations', title: 'Automations', hint: 'Scheduled, webhook and manual jobs', group: 'Go to', icon: <Zap />, run: () => { app().setMode('cowork'); app().setView('automations'); } },
 
   // ── Go to ──

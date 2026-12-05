@@ -50,6 +50,7 @@ function launchDesktop(opts = {}) {
   if (opts.yesFiles) args.push('--yes-files');
   if (opts.profile) args.push('--profile', opts.profile);
   if (opts.debug) args.push('--debug');
+  if (opts.mode) args.push('--mode', opts.mode);
   return new Promise((resolve) => {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;

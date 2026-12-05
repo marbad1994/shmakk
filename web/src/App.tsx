@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Eraser, FolderKanban, Menu, PanelLeft, PanelLeftClose, PanelLeftOpen, PictureInPicture2, SquarePen, SquareTerminal } from 'lucide-react';
 import { PROJECT_COLORS, modeInfo } from '@/lib/modes';
+import { MODE_IDS, openModeWindow } from '@/lib/windowMode';
 import { useDrawerSwipe, useIsMobile, useVisualViewport } from '@/hooks/useMobile';
 import { MobileNav } from '@/components/layout/MobileNav';
 import { cn, modKey } from '@/lib/utils';
@@ -73,6 +74,11 @@ function useGlobalShortcuts() {
       else if (e.ctrlKey && e.key === '`') { e.preventDefault(); s.toggleDock(); }
       else if (mod && e.key.toLowerCase() === 'i' && !e.shiftKey) { e.preventDefault(); s.toggleRight(); }
       else if (mod && e.key === ',') { e.preventDefault(); s.setView('settings'); }
+      // Mod+Shift+1..4 opens that space in a window of its own.
+      else {
+        const digit = /^Digit([1-4])$/.exec(e.code);
+        if (mod && e.shiftKey && digit) { e.preventDefault(); openModeWindow(MODE_IDS[Number(digit[1]) - 1]); }
+      }
     };
     window.addEventListener('keydown', onKey);
     // Native menu items in the desktop app map onto the same actions.

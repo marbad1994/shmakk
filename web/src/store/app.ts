@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { socket } from '@/lib/ws';
+import { modeInfo } from '@/lib/modes';
+import { MODE_IDS, windowMode } from '@/lib/windowMode';
 import { queryClient } from '@/lib/query';
 import { useDesign } from '@/store/design';
 import type { AskItem, AttachmentRef, Bootstrap, ConvMeta, ConvSnapshot, DocPane, EffortLevel, Features, Item, Mode, NodeInfo, Project, Provider, ServerMsg, Settings, SettingsPatch, Status, TunnelStatus, ViewId } from '@/lib/types';
@@ -16,8 +18,15 @@ function readHash(): { view: ViewId; conv: string | null; project: string | null
   return { view: (VIEWS as string[]).includes(a) ? (a as ViewId) : 'chat', conv: null, project: null };
 }
 
-const MODE_IDS: Mode[] = ['chat', 'code', 'design', 'cowork'];
 const savedMode = (): Mode => { const m = localStorage.getItem('shmakk.mode') as Mode | null; return m && MODE_IDS.includes(m) ? m : 'code'; };
+
+// A detached window (`shmakk --design`, "open in its own window") belongs to a
+// single space: it starts there and is not allowed to leave it, so two
+// windows can show two spaces at once without fighting over the stored mode.
+const winMode = windowMode();
+const startMode: Mode = winMode.mode ?? savedMode();
+const lockedMode: Mode | null = winMode.locked ? startMode : null;
+
 const PANES: DocPane[] = ['browser', 'changes', 'plan'];
 // `live` was the old "shared browser" pane; the browser pane now streams that
 // page itself, so a saved tab from before maps onto it.
@@ -77,6 +86,7 @@ interface AppState {
   status: Status | null;
 
   mode: Mode;                       // which space the sidebar and new chats belong to
+  lockedMode: Mode | null;          // set when this window was opened for one space only
   projects: Project[];
   projectId: string | null;         // project shown in the Project view
   pendingProjectId: string | null;  // project a not-yet-created chat will join
@@ -332,7 +342,8 @@ export const useApp = create<AppState>((set, get) => {
     features: {} as Features,
     profiles: [],
     status: null,
-    mode: savedMode(),
+    mode: startMode,
+    lockedMode,
     projects: [],
     projectId: null,
     pendingProjectId: null,
@@ -415,6 +426,12 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     setMode(mode) {
+      // A detached window shows one space; send people to a window of their own
+      // instead of shuffling the space out from under this one.
+      if (lockedMode && mode !== lockedMode) {
+        toast(`This window is ${modeInfo(lockedMode).label} only. File → New Window opens ${modeInfo(mode).label}.`);
+        return;
+      }
       localStorage.setItem('shmakk.mode', mode);
       // Land on the most recent chat of that space, or its empty state.
       const recent = get().convs.find((c) => c.mode === mode && !c.automationId);
@@ -506,7 +523,7 @@ export const useApp = create<AppState>((set, get) => {
     async openConv(id) {
       const node = get().nodeOf(id);
       const meta = (node === 'cloud' ? get().cloudConvs : get().convs).find((c) => c.id === id);
-      if (meta && meta.mode !== get().mode) { localStorage.setItem('shmakk.mode', meta.mode); set({ mode: meta.mode }); }
+      if (meta && meta.mode !== get().mode && !get().lockedMode) { localStorage.setItem('shmakk.mode', meta.mode); set({ mode: meta.mode }); }
       set({ view: 'chat', activeId: id, pendingProjectId: null, loading: !get().items[id] });
       if (window.innerWidth < 1024) set({ sidebarOpen: false });
       syncHash();
@@ -535,7 +552,7 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     newChat(opts = {}) {
-      if (opts.mode && opts.mode !== get().mode) { localStorage.setItem('shmakk.mode', opts.mode); set({ mode: opts.mode }); }
+      if (opts.mode && opts.mode !== get().mode && !get().lockedMode) { localStorage.setItem('shmakk.mode', opts.mode); set({ mode: opts.mode }); }
       // A fresh draft starts from the layout you are looking at, then owns it.
       const { rightOpen, rightPane, rightMap } = get();
       const draft = { open: rightOpen, pane: rightPane };
@@ -552,7 +569,7 @@ export const useApp = create<AppState>((set, get) => {
     async ensureSession(mode = get().mode) {
       const current = get().activeId;
       if (current) return current;
-      if (mode !== get().mode) { localStorage.setItem('shmakk.mode', mode); set({ mode }); }
+      if (mode !== get().mode && !get().lockedMode) { localStorage.setItem('shmakk.mode', mode); set({ mode }); }
       const snap = await api.post<ConvSnapshot>('/api/conversations', { mode, projectId: get().pendingProjectId });
       set((s) => {
         // The draft became a real session: its inspector setup comes along.
@@ -680,8 +697,9 @@ export const useApp = create<AppState>((set, get) => {
       set((s) => {
         const runs = { ...s.runs };
         if (snap.running) runs[snap.id] = snap.activity || 'working';
-        localStorage.setItem('shmakk.mode', 'code');
-        return { mode: 'code' as Mode, view: 'chat', activeId: snap.id, workspace: snap.workspace || s.workspace, items: { ...s.items, [snap.id]: snap.items }, runs, convs: upsertMeta(s.convs, snap) };
+        const locked = get().lockedMode;
+        if (!locked) localStorage.setItem('shmakk.mode', 'code');
+        return { mode: locked ?? ('code' as Mode), view: 'chat', activeId: snap.id, workspace: snap.workspace || s.workspace, items: { ...s.items, [snap.id]: snap.items }, runs, convs: upsertMeta(s.convs, snap) };
       });
       syncHash();
       void get().refreshStatus();

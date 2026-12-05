@@ -782,7 +782,11 @@ async function startWebServer(opts = {}) {
     log('  \x1b[2mCtrl+C to stop\x1b[0m');
     log('');
   }
-  if (opts.open) openInBrowser(url);
+  if (opts.open) {
+    // `--mode design` lands straight in that space, in a window that stays there.
+    const sep = url.includes('?') ? '&' : '?';
+    openInBrowser(opts.mode ? `${url}${sep}mode=${encodeURIComponent(opts.mode)}&solo=1` : url);
+  }
 
   return { url, baseUrl, port, host, token, close, closed: closedPromise, app };
 }

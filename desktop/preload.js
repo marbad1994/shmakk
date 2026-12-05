@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('shmakkDesktop', {
   platform: process.platform,
   version: process.versions.electron,
   pickFolder: () => ipcRenderer.invoke('shmakk:pick-folder'),
+  openMode: (mode) => ipcRenderer.send('shmakk:open-mode', String(mode)),
   openExternal: (url) => ipcRenderer.send('shmakk:open-external', String(url)),
   onMenu: (handler) => {
     const listener = (_e, action) => handler(action);

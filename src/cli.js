@@ -54,6 +54,7 @@ function parseArgs(argv) {
     web: false,
     desktop: false,
     design: false,
+    mode: null,
     port: null,
     host: null,
     noOpen: false,
@@ -161,6 +162,16 @@ function parseArgs(argv) {
       case '--web': opts.web = true; break;
       case '--desktop': opts.desktop = true; break;
       case '--design': opts.design = true; break;
+      case '--mode':
+        {
+          const m = (argv[++i] || '').toLowerCase();
+          if (!['chat', 'code', 'design', 'cowork'].includes(m)) {
+            process.stderr.write('[shmakk] invalid --mode. Use: chat|code|design|cowork\n');
+            process.exit(2);
+          }
+          opts.mode = m;
+          break;
+        }
       case '--port': { const n = parseInt(argv[++i], 10); opts.port = Number.isFinite(n) ? n : null; break; }
       case '--host': opts.host = argv[++i] || null; break;
       case '--no-open': opts.noOpen = true; break;
@@ -265,6 +276,11 @@ Graphical interface:
   shmakk --desktop                Open the same interface as a desktop app (Electron)
   shmakk --design                 Start the design UI (visual design canvas) on
                                   http://127.0.0.1:4631 and open it in your browser
+  --mode <space>                  Open in one space only: chat|code|design|cowork.
+                                  With --desktop it is one window per space, so
+                                  'shmakk --desktop --mode design' can sit next to
+                                  another shmakk window; running it again while the
+                                  app is open just opens that window.
   --port <n>                      Port for --web/--design (default 4317/4631; 0 = any free port)
   --host <addr>                   Bind address for --web/--design (default 127.0.0.1; use 0.0.0.0 to
                                   open it from your phone — the UI is touch-first and installable)

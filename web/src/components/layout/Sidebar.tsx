@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
-  Activity, Boxes, Brain, ChevronRight, Cloud, Folder, FolderKanban, FolderPlus, GitBranch, History, ListChecks, Monitor,
-  PanelLeftClose, Plug, Plus, Server, Settings, Sparkles, Users, Zap,
+  Activity, Boxes, Brain, ChevronRight, Cloud, Columns2, Folder, FolderKanban, FolderPlus, GitBranch, History, ListChecks, Monitor,
+  PanelLeftClose, Plug, Plus, Server, Settings, Sparkles, SquareArrowOutUpRight, Users, Zap,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { historyGroups } from '@/lib/history';
 import { MODES, modeInfo } from '@/lib/modes';
+import { openModeWindow } from '@/lib/windowMode';
 import { loadOpenProjects, saveOpenProjects, sessionsByProject, toggleOpenProject } from '@/lib/projectFold';
 import type { ConvMeta, Project } from '@/lib/types';
 import { basename, cn, modKey } from '@/lib/utils';
@@ -30,6 +31,7 @@ export function Sidebar() {
   const activeId = useApp((s) => s.activeId);
   const view = useApp((s) => s.view);
   const mode = useApp((s) => s.mode);
+  const lockedMode = useApp((s) => s.lockedMode);
   const projects = useApp((s) => s.projects);
   const projectId = useApp((s) => s.projectId);
   const workspace = useApp((s) => s.workspace);
@@ -43,6 +45,9 @@ export function Sidebar() {
   const [sshOpen, setSshOpen] = useState(false);
   const [draft, setDraft] = useState({ name: '', description: '', shareContext: true });
   const info = modeInfo(mode);
+  // In a window that shows one space, offer the next one in a window of its own.
+  const cycle = MODES.map((m) => m.id);
+  const nextMode = cycle[(cycle.indexOf(lockedMode ?? mode) + 1) % cycle.length];
   // The Linux account name, shown in the bottom-left account menu.
   const user = basename(home) || 'you';
 
@@ -96,17 +101,39 @@ export function Sidebar() {
         <Tip label={<>Hide sidebar <kbd>{modKey} B</kbd></>}><Button variant="ghost" size="icon" aria-label="Hide sidebar" onClick={() => toggleSidebar(false)}><PanelLeftClose /></Button></Tip>
       </div>
 
-      {/* The four spaces */}
-      <div role="tablist" aria-label="Mode" className="mx-2.5 mb-1 grid grid-cols-4 gap-0.5 rounded-xl border border-line bg-sunken p-[3px]">
-        {MODES.map((m) => (
-          <Tip key={m.id} label={m.tagline}>
-            <button type="button" role="tab" aria-selected={mode === m.id} onClick={() => { haptic(); setMode(m.id); }}
-              className={cn('grid justify-items-center gap-0.5 rounded-[9px] py-1.5 text-[10.5px] font-medium text-faint hover:text-fg touch:py-2 touch:text-[11px] [&_svg]:size-[17px]', mode === m.id && cn('bg-raised shadow-sm', m.tone))}>
-              {m.icon}{m.label}
+      {/* The four spaces, unless this window was opened for one of them */}
+      {lockedMode ? (
+        <div className="mx-2.5 mb-1 flex items-center justify-between rounded-xl border border-line bg-sunken px-2.5 py-2">
+          <span className={cn('inline-flex items-center gap-1.5 text-[11.5px] font-semibold [&_svg]:size-[17px]', info.tone)}>
+            {info.icon}{info.label}<span className="text-faint font-normal">only</span>
+          </span>
+          <Tip label={<>Open {modeInfo(nextMode).label} in its own window <kbd>{modKey} Shift {MODES.findIndex((m) => m.id === nextMode) + 1}</kbd></>}>
+            <button type="button" aria-label={`Open ${modeInfo(nextMode).label} in its own window`} onClick={() => openModeWindow(nextMode)}
+              className="grid size-7 place-items-center rounded-md text-faint hover:bg-hover hover:text-fg [&_svg]:size-4">
+              <Columns2 />
             </button>
           </Tip>
-        ))}
-      </div>
+        </div>
+      ) : (
+        <div className="mx-2.5 mb-1 flex items-center gap-1">
+          <div role="tablist" aria-label="Mode" className="grid min-w-0 flex-1 grid-cols-4 gap-0.5 rounded-xl border border-line bg-sunken p-[3px]">
+            {MODES.map((m) => (
+              <Tip key={m.id} label={m.tagline}>
+                <button type="button" role="tab" aria-selected={mode === m.id} onClick={() => { haptic(); setMode(m.id); }}
+                  className={cn('grid justify-items-center gap-0.5 rounded-[9px] py-1.5 text-[10.5px] font-medium text-faint hover:text-fg touch:py-2 touch:text-[11px] [&_svg]:size-[17px]', mode === m.id && cn('bg-raised shadow-sm', m.tone))}>
+                  {m.icon}{m.label}
+                </button>
+              </Tip>
+            ))}
+          </div>
+          <Tip label={`Open ${info.label} in a window of its own`}>
+            <button type="button" aria-label={`Open ${info.label} in its own window`} onClick={() => openModeWindow(mode)}
+              className="grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-sunken text-faint hover:text-fg [&_svg]:size-3.5">
+              <SquareArrowOutUpRight />
+            </button>
+          </Tip>
+        </div>
+      )}
 
       <div className="grid gap-1 px-2.5 pb-1 pt-1.5">
         <button type="button" onClick={() => newChat()} className="flex w-full items-center gap-2.5 rounded-[10px] border border-line bg-raised px-2.5 py-2 text-left font-medium hover:border-accent/40">

@@ -213,6 +213,11 @@ async function main() {
     process.exit(2);
   }
 
+  if (opts.mode && !opts.desktop && !opts.web) {
+    process.stderr.write('[shmakk] --mode needs a window to go in: use --desktop or --web\n');
+    process.exit(2);
+  }
+
   // ── Graphical front-ends ──
   if (opts.desktop) {
     const { launchDesktop } = require('./webui/desktop-launcher');
@@ -232,6 +237,7 @@ async function main() {
       noAi: opts.noAi,
       debug: opts.debug,
       profile: normalizeProfile(opts.profile),
+      mode: opts.mode,
     });
     process.exit(code);
   }
