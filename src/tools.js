@@ -375,6 +375,49 @@ const TOOLS = [
       },
     },
   }},
+  { type: 'function', function: {
+    name: 'design_canvas',
+    description: 'Edit the page on the design canvas the way the person does with a mouse: select, move, resize, restyle, align, reorder, duplicate, delete. Start with {"ops":[{"op":"read"}]}: it returns the element tree with refs (r1, r2, ...), page boxes and text, plus a screenshot of the page. Address elements by ref (or a CSS selector). Changes are written into the HTML file itself, so the live preview, versions and export all update. Refs hold while the file does not change; after an external edit call read again. Coordinates are page pixels from the top left of the document.',
+    parameters: {
+      type: 'object',
+      required: ['ops'],
+      properties: {
+        file: { type: 'string', description: 'HTML file to edit (default: index.html, else the first one)' },
+        shot: { type: 'boolean', description: 'Return a screenshot. Default true for read/inspect, false for batches' },
+        fullPage: { type: 'boolean', description: 'Screenshot the whole page (default true)' },
+        ops: {
+          type: 'array',
+          description: 'Applied in order as one undo step: if any op fails, none are written. read/inspect only report.',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['read', 'inspect', 'style', 'text', 'set', 'move', 'place', 'shift', 'resize', 'back_to_flow', 'align', 'distribute', 'match_size', 'layer', 'copy', 'remove'] },
+              ref: { type: 'string', description: 'Element ref from read, or a CSS selector' },
+              refs: { type: 'array', items: { type: 'string' }, description: 'Several elements (align, distribute, match_size)' },
+              props: { type: 'object', description: 'CSS properties for style, camelCase or dashed; null removes one' },
+              value: { type: 'string', description: 'New text (op text)' },
+              attrs: { type: 'object', description: 'Attributes for set; null removes one' },
+              target: { type: 'string', description: 'Reference element for move, copy, align (to) and layer' },
+              where: { type: 'string', enum: ['before', 'after', 'first', 'last'], description: 'Position relative to target for move and copy' },
+              x: { type: 'number', description: 'Page x for place' },
+              y: { type: 'number', description: 'Page y for place' },
+              dx: { type: 'number', description: 'Horizontal delta for shift' },
+              dy: { type: 'number', description: 'Vertical delta for shift' },
+              width: { type: 'number', description: 'Width in px for resize and match_size' },
+              height: { type: 'number', description: 'Height in px for resize and match_size' },
+              to: { type: 'string', description: 'Element to align or size to (default: the first ref)' },
+              edge: { type: 'string', enum: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'], description: 'Edge for align' },
+              axis: { type: 'string', enum: ['x', 'y', 'width', 'height', 'both'], description: 'Axis for distribute (x/y) and match_size (width/height/both)' },
+              gap: { type: 'number', description: 'Fixed gap in px for distribute (default: equal gaps)' },
+              how: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'Layer step' },
+              root: { type: 'string', description: 'Subtree to read (ref or selector)' },
+              depth: { type: 'number', description: 'Read depth (default 4)' },
+            },
+          },
+        },
+      },
+    },
+  }},
   // Desktop window awareness (KDE Plasma): src/services/windows.js
   ...windows.TOOL_DEFS,
 ];
@@ -408,6 +451,9 @@ function classifyTool(name, args, mcpManager) {
   // Drawing on the logo canvas is reversible: the person can undo every step
   // and nothing leaves the design folder, so it can run without a prompt.
   if (name === 'design_logo') return 'safe';
+  // Canvas edits are layout changes on a design file the person is already
+  // watching, and every turn snapshots a version first: reversible, so no prompt.
+  if (name === 'design_canvas') return 'safe';
   if (name === 'image_gen') return 'unsafe';       // external API call, costs money
   if (name === 'tts_generate') return 'safe';       // local-only, no network
   if (name === 'video_probe') return 'safe';        // read-only local metadata
@@ -467,6 +513,11 @@ function describeTool(name, args, mcpManager) {
     const ops = Array.isArray(args.ops) ? args.ops : [{ op: args.op }];
     const kinds = [...new Set(ops.map((o) => String((o && o.op) || '?')))].join(', ');
     return `design_logo: ${kinds || 'read'}`;
+  }
+  if (name === 'design_canvas') {
+    const ops = Array.isArray(args.ops) ? args.ops : [];
+    const kinds = [...new Set(ops.map((o) => String((o && o.op) || '?')))].join(', ');
+    return `design_canvas: ${kinds || 'read'}`;
   }
   if (name === 'image_gen') return `image_gen: "${(args.prompt || '').slice(0, 80)}" (${args.size || '1024x1024'})`;
   if (name === 'tts_generate') return `tts_generate: "${(args.text || '').slice(0, 80)}" (voice: ${args.voice || 'af_heart'})`;
@@ -717,6 +768,7 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager, 
     }
   }
   if (name === 'design_logo') return designLogo(roots, args);
+  if (name === 'design_canvas') return designCanvas(roots, args);
   if (name === 'image_gen') {
     const prompt = String(args.prompt || '').trim();
     if (!prompt) return { error: 'prompt is required' };
@@ -1192,6 +1244,21 @@ function designLogo(roots, args) {
     assets,
     hint: 'The person sees this immediately in the Logo pane. Radial marks read better than straight edges at small sizes; keep the mark inside the middle 80% of the canvas. This design now carries light, dark and grayscale logo, icon and wordmark variants: pass variantId to edit one, or add an op {"op":"variants"} to re-derive the whole family from the base art.',
   };
+}
+
+// ── design_canvas ──────────────────────────────────────────────────────────
+// The agent's half of the preview canvas: a real browser loads the design page
+// and the ops run against its DOM (see webui/design-canvas.js).
+
+async function designCanvas(roots, args) {
+  const dir = designRoot(roots);
+  if (!dir) return { error: 'design_canvas only works in a design conversation' };
+  const canvas = require('./webui/design-canvas');
+  try {
+    return await canvas.apply(dir, args || {});
+  } catch (e) {
+    return { error: `design_canvas failed: ${String((e && e.message) || e).split('\n')[0]}` };
+  }
 }
 
 module.exports = {

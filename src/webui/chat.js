@@ -1307,7 +1307,7 @@ class ChatManager {
       scope: conv.id,
       onEvent: (ev) => {
         sink(ev);
-        if (ev.type === 'tool_end' && !ev.error && /^(write_file|edit_file|delete_file|design_logo|image_gen)$/.test(ev.name)) changed();
+        if (ev.type === 'tool_end' && !ev.error && /^(write_file|edit_file|delete_file|design_logo|design_canvas|image_gen)$/.test(ev.name)) changed();
       },
     });
     sink.close();
