@@ -111,7 +111,8 @@ export function App() {
   const chatProject = projects.find((p) => p.id === (active ? active.projectId : pendingProjectId));
   const agentic = mode === 'code' || mode === 'cowork';
   // Design chats put their preview toolbar in the header instead of the inspector tabs.
-  const design = view === 'chat' && (active?.mode ?? mode) === 'design';
+  const designMode = (active?.mode ?? mode) === 'design';
+  const design = view === 'chat' && designMode;
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const title = view === 'chat' ? active?.title || modeInfo(mode).newLabel : view === 'project' ? viewedProject?.name || 'Project' : TITLES[view];
   useEffect(() => { document.title = `${title} — shmakk`; }, [title]);
@@ -123,8 +124,9 @@ export function App() {
   useVisualViewport(setKeyboard);
   useDrawerSwipe(sidebarOpen, toggleSidebar, mobile && !dockOpen);
   const overlay = 'max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 max-lg:shadow-pop';
-  // With the sidebar closed in a design chat the rail stands in for it.
-  const designStudio = design && !mobile;
+  // With the sidebar closed in a design chat the rail stands in for it, and it
+  // stays when the user jumps to Artefacts so they can get back to the studio.
+  const designStudio = designMode && (view === 'chat' || view === 'artefacts') && !mobile;
 
   if (!ready) {
     return <div className="grid h-full place-items-center"><div className="flex items-center gap-3 font-mono text-dim"><Spinner className="size-4" />starting shmakk…</div></div>;

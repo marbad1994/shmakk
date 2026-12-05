@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, History, Minus, Monitor, MousePointerClick, Palette, PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Save, Shapes, Smartphone, Tablet } from 'lucide-react';
+import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, History, Minus, Monitor, MousePointerClick, Palette, PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Save, Smartphone, Tablet } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn, copyText, relTime } from '@/lib/utils';
@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { CodeView, langFromPath } from '@/components/ui/code-view';
 import { Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ElementEditor, type Selection, type SelectedDetail } from './ElementEditor';
 
 interface DesignData {
@@ -63,7 +63,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const canvasRef = useRef<HTMLDivElement>(null);
   const convTitle = useApp((s) => s.convs.find((c) => c.id === convId)?.title);
   const slot = useHeaderSlot();
-  const setPane = useDesign((s) => s.setPane);
   const layout = useDesign((s) => s.layout);
   const setLayout = useDesign((s) => s.setLayout);
   const chatHidden = useDesign((s) => s.chatHidden);
@@ -262,14 +261,6 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild><Button variant="ghost" size="sm" aria-label="Design tools"><Palette />Studio</Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuLabel>Design tools</DropdownMenuLabel>
-          <DropdownMenuItem onSelect={() => setPane('logo')}><Shapes />Logo maker</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setPane('system')}><Palette />Design system</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
       <Tip label={showCode ? 'Show preview' : 'Show code'}><Button variant="ghost" size="icon-sm" aria-label="Toggle code" aria-pressed={showCode} onClick={() => setShowCode((v) => !v)} className={showCode ? 'bg-accent/10 text-accent' : undefined}><Code2 /></Button></Tip>
       <Tip label={saved ? 'Saved to Artefacts' : 'Save this file as an artefact'}>
         <Button variant="ghost" size="icon-sm" aria-label="Save as artefact" disabled={!current || !data || saveArtefact.isPending} onClick={() => saveArtefact.mutate()} className={saved ? 'text-accent' : undefined}>

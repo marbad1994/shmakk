@@ -1,4 +1,4 @@
-import { Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
+import { Frame, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useDesign, type DesignPane } from '@/store/design';
@@ -9,8 +9,9 @@ import { Tip } from '@/components/ui/tooltip';
  * The narrow rail that replaces the sidebar in design mode.
  *
  * It deliberately carries design tools only: when someone is laying out a
- * screen they want the artefacts, the logo maker and the design system within
- * reach, not the chat history. Widening it brings the normal sidebar back.
+ * screen they want the studio, the artefacts, the logo maker and the design
+ * system within reach, not the chat history. Widening it brings the normal
+ * sidebar back.
  */
 export function DesignRail() {
   const view = useApp((s) => s.view);
@@ -33,6 +34,11 @@ export function DesignRail() {
       aria-label="Design tools"
       className="flex h-full w-14 flex-col items-center gap-1 border-r border-line bg-panel pb-[var(--sab)] pt-[calc(12px+var(--sat))]"
     >
+      <Tip label="Studio">
+        <button type="button" aria-label="Studio" aria-pressed={view === 'chat' && pane === 'preview'} onClick={() => open('preview')} className={cn(item, view === 'chat' && pane === 'preview' && on)}>
+          <Frame />
+        </button>
+      </Tip>
       <Tip label="Artefacts">
         <button type="button" aria-label="Artefacts" aria-current={artefacts ? 'page' : undefined} onClick={() => setView('artefacts')} className={cn(item, artefacts && on)}>
           <Package />

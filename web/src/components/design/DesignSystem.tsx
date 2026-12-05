@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, Copy, FileDown, Plus, RefreshCcw, Save, Trash2, Wand2 } from 'lucide-react';
+import { Check, Copy, FileDown, Plus, RefreshCcw, Save, Trash2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn, copyText } from '@/lib/utils';
-import { useDesign } from '@/store/design';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ColorField } from '@/components/ui/color';
@@ -37,7 +36,6 @@ const num = (v: string, d: number) => { const n = Number(v); return Number.isFin
  * drift; saving regenerates tokens.css and offers to apply it to the design.
  */
 export function DesignSystem({ convId }: { convId: string | null }) {
-  const setPane = useDesign((s) => s.setPane);
   const qc = useQueryClient();
   const [tokens, setTokens] = useState<Tokens | null>(null);
   const [css, setCss] = useState('');
@@ -91,7 +89,6 @@ export function DesignSystem({ convId }: { convId: string | null }) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-sunken">
       <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-panel px-2.5 py-1.5">
-        <Button variant="ghost" size="sm" onClick={() => setPane('preview')}><ArrowLeft />Preview</Button>
         <div className="min-w-0 flex-1 truncate text-[13px] font-semibold">Design system</div>
         {isFetching ? <Spinner className="size-3.5" /> : null}
         <Tip label="Infer a system from the current design"><Button variant="ghost" size="sm" onClick={() => infer.mutate()} disabled={infer.isPending}><RefreshCcw />Infer</Button></Tip>

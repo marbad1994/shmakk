@@ -1,10 +1,9 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, Copy, Download, ImageIcon, Loader2, Save, Shapes, Sparkles, Wand2 } from 'lucide-react';
+import { Check, Copy, Download, ImageIcon, Loader2, Save, Shapes, Sparkles, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn, copyText } from '@/lib/utils';
-import { useDesign } from '@/store/design';
 import { Button } from '@/components/ui/button';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { Segmented, Spinner } from '@/components/ui/misc';
@@ -27,7 +26,6 @@ const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURICom
  * in generated SVG cannot run in the app window.
  */
 export function LogoMaker({ convId }: { convId: string | null }) {
-  const setPane = useDesign((s) => s.setPane);
   const qc = useQueryClient();
   const [brand, setBrand] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -96,7 +94,6 @@ export function LogoMaker({ convId }: { convId: string | null }) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-sunken">
       <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-panel px-2.5 py-1.5">
-        <Button variant="ghost" size="sm" onClick={() => setPane('preview')}><ArrowLeft />Preview</Button>
         <div className="min-w-0 flex-1 truncate text-[13px] font-semibold">Logo maker</div>
         <span className="hidden text-xs text-faint sm:block">SVG lockups, then every size on save</span>
       </div>
