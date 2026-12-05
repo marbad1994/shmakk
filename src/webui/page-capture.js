@@ -26,7 +26,9 @@ const MAX_CSS = 1024 * 1024;
 const MAX_SHEETS = 12;
 const NAV_TIMEOUT_MS = 30000;
 const SETTLE_MS = 700;
-const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 shmakk-capture/1.0';
+// A plain browser UA: a capture of a signed-in page has to look like the
+// browser that signed in, and anything extra in here is a reason to be refused.
+const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 class CaptureError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -309,15 +311,21 @@ function readSession(host) {
   if (!file) return null;
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (raw && Array.isArray(raw.cookies) && raw.cookies.length) return { cookies: raw.cookies, origins: Array.isArray(raw.origins) ? raw.origins : [] };
+    if (!raw) return null;
+    const cookies = Array.isArray(raw.cookies) ? raw.cookies : [];
+    const origins = Array.isArray(raw.origins) ? raw.origins : [];
+    if (cookies.length || origins.length) return { cookies, origins };
   } catch { /* never signed in */ }
   return null;
 }
 
 function writeSession(host, state) {
   const file = sessionFile(host);
-  if (!file || !state || !Array.isArray(state.cookies) || !state.cookies.length) return false;
-  const body = JSON.stringify({ cookies: state.cookies, origins: state.origins || [], savedAt: Date.now() });
+  if (!file || !state) return false;
+  const cookies = Array.isArray(state.cookies) ? state.cookies : [];
+  const origins = Array.isArray(state.origins) ? state.origins : [];
+  if (!cookies.length && !origins.length) return false;
+  const body = JSON.stringify({ cookies, origins, savedAt: Date.now() });
   fs.mkdirSync(sessionsRoot(), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, body, { mode: 0o600 });
   return true;
@@ -335,14 +343,16 @@ function sessions() {
   return names.map((name) => {
     const file = path.join(sessionsRoot(), name);
     let cookies = 0;
+    let origins = 0;
     let savedAt = 0;
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
       cookies = Array.isArray(raw.cookies) ? raw.cookies.length : 0;
+      origins = Array.isArray(raw.origins) ? raw.origins.length : 0;
       savedAt = raw.savedAt || fs.statSync(file).mtimeMs;
     } catch { /* unreadable counts as signed out */ }
-    return { host: name.replace(/\.json$/, ''), cookies, savedAt: Math.round(savedAt) };
-  }).filter((s) => s.cookies).sort((a, b) => b.savedAt - a.savedAt);
+    return { host: name.replace(/\.json$/, ''), cookies, origins, savedAt: Math.round(savedAt) };
+  }).filter((s) => s.cookies || s.origins).sort((a, b) => b.savedAt - a.savedAt);
 }
 
 function cookieFor(domain, host) {
@@ -352,26 +362,48 @@ function cookieFor(domain, host) {
 }
 
 /**
- * Cookies the built-in browser already holds for a host.
+ * Cookies and storage the built-in browser already holds for a host.
  *
- * Signing in happens in the browser pane beside the chat: the same page the
- * `browser` tool drives, with the person's own pointer and keyboard. Whatever
- * that context holds for the host is therefore the freshest session there is,
- * so it is copied into the per-host session file and used for this capture.
+ * Signing in happens in the browser the capture pane shows: the same page the
+ * `browser` tool drives, with the person's own pointer and keyboard, and a
+ * profile that keeps the sign-in across restarts. Whatever that context holds
+ * for the host is the freshest session there is, so it is copied into the
+ * per-host session file and used for this capture. Origins carry localStorage
+ * too: plenty of sites keep their token there and nowhere else.
  */
 async function liveSession(host) {
   try {
     const { ensurePage } = require('../browser');
     const page = await ensurePage();
-    const jar = await page.context().cookies();
-    const mine = jar.filter((c) => cookieFor(c.domain, host));
-    if (!mine.length) return null;
-    writeSession(host, { cookies: mine });
-    return { cookies: mine, origins: [] };
+    const state = await page.context().storageState();
+    const cookies = (state.cookies || []).filter((c) => cookieFor(c.domain, host));
+    const origins = (state.origins || []).filter((o) => {
+      try { return cookieFor(new URL(o.origin).hostname, host); } catch { return false; }
+    });
+    if (!cookies.length && !origins.length) return null;
+    writeSession(host, { cookies, origins });
+    return { cookies, origins };
   } catch {
     // No browser running, or a context that cannot be read. The session file
     // still holds the last sign-in, which is what the caller falls back to.
     return null;
+  }
+}
+
+/**
+ * The user agent the shared browser reports.
+ *
+ * A capture starts in a second Chromium, and some sites tie a session to the
+ * browser that made it. Reading the string off the live page keeps the two the
+ * same, instead of pasting a version here and letting it rot.
+ */
+async function liveUserAgent() {
+  try {
+    const { ensurePage } = require('../browser');
+    const ua = await (await ensurePage()).evaluate(() => navigator.userAgent);
+    return typeof ua === 'string' && ua ? ua : UA;
+  } catch {
+    return UA;
   }
 }
 
@@ -387,7 +419,7 @@ async function snapshot(rawUrl) {
       viewport: { width: 1440, height: 900 },
       deviceScaleFactor: 1,
       serviceWorkers: 'block',
-      userAgent: UA,
+      userAgent: await liveUserAgent(),
       locale: 'en-US',
       ...(session ? { storageState: session } : {}),
     });

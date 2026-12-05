@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ExternalLink, Globe, Loader2, LogIn, RefreshCw, Trash2, X } from 'lucide-react';
+import { Camera, Check, ExternalLink, Globe, Loader2, RefreshCw, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { DESIGN_SESSIONS_PATH, designPagesPath, designSessionPath, designPath, isConvId } from '@/lib/designApi';
@@ -9,11 +9,12 @@ import { Button } from '@/components/ui/button';
 import { Field, Input } from '@/components/ui/input';
 import { Empty, Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
+import { CaptureOverlay } from '@/components/design/CaptureOverlay';
 import { useApp } from '@/store/app';
 
 interface PageSummary { file: string; url: string; title: string; at: number; shot: string | null; captured: boolean }
 interface PagesResponse { convId: string; title: string; base: string; pages: PageSummary[] }
-interface CaptureSession { host: string; cookies: number; savedAt: number }
+interface CaptureSession { host: string; cookies: number; origins?: number; savedAt: number }
 
 function hostOf(url: string): string {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
@@ -74,15 +75,10 @@ export function CapturesView({ convId }: { convId: string | null }) {
     onError: (e: Error) => setError(e.message),
   });
 
-  // Signing in happens in the browser pane on the right, on the page the agent
-  // drives. The cookies it collects are what the next capture starts from.
-  const login = useMutation({
-    mutationFn: (address: string) => api.post<{ host: string; url: string }>('/api/design-login', { url: address }),
-    onSuccess: (r) => {
-      toast.info(`Sign in to ${r.host} in the browser on the right, then capture the page.`);
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
+  // Signing in happens in the capture overlay: the shared live browser at full
+  // size, on the page the agent drives. The cookies and storage it collects are
+  // what each capture in the flow starts from.
+  const [flow, setFlow] = useState<string | null>(null);
 
   const rename = useMutation({
     mutationFn: ({ file, name: next }: { file: string; name: string }) =>
@@ -103,10 +99,16 @@ export function CapturesView({ convId }: { convId: string | null }) {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const address = () => {
+    const raw = url.trim();
+    if (!raw) return '';
+    return /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+  };
+
   const submit = () => {
-    const address = url.trim();
-    if (!address) { setError('Paste a web address first'); return; }
-    capture.mutate(/^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : `https://${address}`);
+    const href = address();
+    if (!href) { setError('Paste a web address first'); return; }
+    capture.mutate(href);
   };
 
   const begin = (page: PageSummary) => {
@@ -124,7 +126,7 @@ export function CapturesView({ convId }: { convId: string | null }) {
   const cancel = () => setEditing(null);
 
   const ready = isConvId(convId);
-  const host = hostOf(url.trim() ? (/^[a-z][a-z0-9+.-]*:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`) : '');
+  const host = hostOf(address());
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sunken">
@@ -165,14 +167,10 @@ export function CapturesView({ convId }: { convId: string | null }) {
           {capture.isPending ? <Loader2 className="animate-spin" /> : <Globe />}
           {capture.isPending ? 'Capturing' : 'Capture'}
         </Button>
-        <Tip label="Open the site in the browser beside the chat and sign in there. Captures then include the pages behind its login.">
-          <Button
-            variant="ghost"
-            disabled={!host || login.isPending}
-            onClick={() => login.mutate(/^[a-z][a-z0-9+.-]*:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`)}
-          >
-            {login.isPending ? <Loader2 className="animate-spin" /> : <LogIn />}
-            {host && signedIn(host) ? 'Sign in again' : 'Sign in'}
+        <Tip label="Open the site in the browser and capture screen after screen, signing in once if the flow needs it.">
+          <Button variant="ghost" disabled={!host} onClick={() => setFlow(address())}>
+            <Camera />
+            Capture screens
           </Button>
         </Tip>
       </div>
@@ -209,9 +207,9 @@ export function CapturesView({ convId }: { convId: string | null }) {
                       <Check className="size-3" /> signed in to {designHost}
                     </span>
                   ) : (
-                    <Tip label={`Sign in to ${designHost} in the browser pane`}>
-                      <Button size="sm" variant="ghost" disabled={login.isPending} onClick={() => login.mutate(pages.find((p) => p.captured)!.url)}>
-                        <LogIn /> Sign in
+                    <Tip label={`Capture ${designHost} signed in: sign in once in the capture browser`}>
+                      <Button size="sm" variant="ghost" onClick={() => setFlow(pages.find((p) => p.captured)!.url)}>
+                        <Camera /> Add screens
                       </Button>
                     </Tip>
                   )
@@ -316,7 +314,11 @@ export function CapturesView({ convId }: { convId: string | null }) {
                     <li key={s.host} className="flex items-center gap-1.5 rounded-full border border-line bg-panel px-2 py-1 text-[12px]">
                       <Check className="size-3 text-accent" />
                       <span className="text-fg">{s.host}</span>
-                      <span className="text-faint">{s.cookies} cookies</span>
+                      <span className="text-faint">
+                        {s.cookies ? `${s.cookies} cookies` : ''}
+                        {s.cookies && s.origins ? ' · ' : ''}
+                        {s.origins ? `${s.origins} stored` : ''}
+                      </span>
                       <Button size="icon-sm" variant="ghost" aria-label={`Delete cookies for ${s.host}`} onClick={() => forget.mutate(s.host)}>
                         <X />
                       </Button>
@@ -328,6 +330,8 @@ export function CapturesView({ convId }: { convId: string | null }) {
           </div>
         )}
       </div>
+
+      {flow ? <CaptureOverlay url={flow} convId={convId} onClose={() => setFlow(null)} /> : null}
     </div>
   );
 }

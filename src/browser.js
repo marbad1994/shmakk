@@ -2,6 +2,7 @@
 // Manages a persistent headless browser across the session.
 // The agent uses this through the `browser` tool in tools.js.
 
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 
@@ -23,12 +24,23 @@ let page = null;      // Active page
 
 const SCREENSHOT_DIR = '/tmp/shmakk-screenshots';
 
+// The browser keeps a profile on disk. Playwright's default is a throwaway
+// context, so every restart of shmakk looked like being logged out of every
+// site, which is not something a sign-in flow can work around.
+function profileDir() {
+  const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
+  return process.env.SHMAKK_BROWSER_PROFILE || path.join(base, 'shmakk', 'browser-profile');
+}
+
 function isAvailable() {
   try { require.resolve('playwright'); return true; } catch { return false; }
 }
 
 async function ensurePage() {
-  if (page && !page.isClosed()) return page;
+  // A driver that died leaves `page` pointing at nothing; a profile on disk
+  // means relaunching costs the page, not the sign-ins.
+  if (browser && !browser.isConnected()) { page = null; context = null; browser = null; }
+  if (page && !page.isClosed() && context) return page;
 
   if (!pw) {
     try {
@@ -42,12 +54,26 @@ async function ensurePage() {
     }
   }
 
-  if (!browser || !browser.isConnected()) {
-    browser = await pw.chromium.launch({ headless: true });
-    context = await browser.newContext({
-      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 shmakk/1.0',
+  if (!context) {
+    // A real profile directory, and the browser's own user agent: sign-in
+    // providers refuse a browser that names itself. The Chromium sandbox stays
+    // on (Playwright's default) and certificate errors are still errors, so
+    // this is a normal browser, just one shmakk can drive.
+    const dir = profileDir();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    context = await pw.chromium.launchPersistentContext(dir, {
       viewport: { width: 1280, height: 720 },
+      locale: 'en-US',
+      timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ignoreHTTPSErrors: false,
+      args: ['--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
     });
+    // `navigator.webdriver` is the one automation flag that sign-in pages still
+    // read. Hiding it changes nothing about what the page is allowed to reach.
+    await context.addInitScript(() => {
+      try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch { /* frozen */ }
+    }).catch(() => {});
+    browser = context.browser ? context.browser() : null;
   }
 
   page = context.pages()[0] || await context.newPage();
@@ -298,10 +324,12 @@ async function dispatchBrowser(args) {
     case 'wait': return waitFor(args);
     case 'scroll': return scroll(args);
     case 'close':
-      if (browser) {
+      if (context) {
+        try { await context.close(); } catch {}
+      } else if (browser) {
         try { await browser.close(); } catch {}
-        browser = null; context = null; page = null;
       }
+      browser = null; context = null; page = null;
       try { liveStream().reset(); } catch {}
       return { ok: true, message: 'browser closed' };
     default:
@@ -311,10 +339,12 @@ async function dispatchBrowser(args) {
 
 async function closeBrowser() {
   if (live) { try { live.reset(); } catch {} }
-  if (browser) {
+  if (context) {
+    try { await context.close(); } catch {}
+  } else if (browser) {
     try { await browser.close(); } catch {}
-    browser = null; context = null; page = null;
   }
+  browser = null; context = null; page = null;
 }
 
 // Safety classification per browser command.

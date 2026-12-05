@@ -1378,7 +1378,16 @@ function createApi(app) {
   // design named after the page; with one it adds another page to it, which is
   // how a flow gets collected screen by screen.
   add('POST', '/api/design-capture', async ({ body }) => {
-    const url = String((body && body.url) || '').trim();
+    // `live: true` captures whatever the shared browser is showing. That is the
+    // page the person actually navigated to and signed in on, so its address is
+    // the truth here and the client never has to guess it.
+    let url = String((body && body.url) || '').trim();
+    if (!url && body && body.live) {
+      try { url = (await require('../browser').ensurePage()).url(); } catch { url = ''; }
+      if (!url || /^(about|chrome|data):/i.test(url)) {
+        throw new HttpError(409, 'The browser has no page open yet. Give it an address first.');
+      }
+    }
     if (!url) throw new HttpError(400, 'Paste a web address first');
     let conv = body && body.convId ? designConv(String(body.convId)) : null;
     if (conv && conv.run) throw new HttpError(409, 'wait for the current run to finish');
@@ -1401,7 +1410,15 @@ function createApi(app) {
     const file = pageCapture.save(dir, page);
     try { design.snapshot(dir, `captured ${page.url}`, 'you'); } catch { /* a failed snapshot is not a failed capture */ }
     app.broadcast({ t: 'design.changed', convId: conv.id });
-    return { convId: conv.id, created, file, url: page.url, title: page.title, pages: pageCapture.list(dir).pages };
+    return {
+      convId: conv.id,
+      created,
+      file,
+      url: page.url,
+      title: page.title,
+      base: `/artifact/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/`,
+      pages: pageCapture.list(dir).pages,
+    };
   });
 
   // The captures page is an overview, so it lists every design that has pages
@@ -1465,17 +1482,19 @@ function createApi(app) {
     return { ok };
   });
 
-  // Sign in: the site opens in the browser pane beside the chat, on the same
-  // page the `browser` tool drives, so the person signs in where they can see
-  // it and nothing opens a second window. Captures of that host then start from
-  // the cookies the pane collected (page-capture.liveSession), instead of from
-  // a login shmakk has to keep on disk separately.
-  add('POST', '/api/design-login', async ({ body }) => {
+  // Capture as many screens as it takes: the site opens in the shared live
+  // browser (the same Chromium the `browser` tool drives, with a profile that
+  // keeps its sign-ins), and the client shows it full screen with a capture
+  // button over it. The person signs in once, on the real page, then captures
+  // each screen they navigate to. Captures of that host start from the cookies
+  // and storage that browser holds (page-capture.liveSession), so a page behind
+  // the login comes out signed in.
+  add('POST', '/api/design-capture-browse', async ({ body }) => {
     const url = String((body && body.url) || '').trim();
     if (!url) throw new HttpError(400, 'Paste the address of the site first');
     const target = pageCapture.parseTarget(url);
     await pageCapture.assertPublicHost(target.hostname);
-    if (!canResolve('playwright')) throw new HttpError(501, 'The browser pane needs Playwright');
+    if (!canResolve('playwright')) throw new HttpError(501, 'The capture browser needs Playwright');
 
     const { ensurePage } = require('../browser');
     const page = await ensurePage();
@@ -1485,7 +1504,6 @@ function createApi(app) {
       // A slow or partly blocked load is still a usable sign-in page.
     }
     try { require('../core/browser-live').notify(page.url()); } catch { /* nothing streaming */ }
-    app.broadcast({ t: 'browser.open', url: page.url() });
     return { host: target.hostname, url: page.url() };
   });
 
