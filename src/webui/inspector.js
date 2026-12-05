@@ -234,14 +234,14 @@ const INSPECTOR_JS = `(function () {
   }
 
   function onOver(e) {
-    if (!ACTIVE) return;
+    if (!ACTIVE || PASSING) return;
     var el = e.target;
     if (!el || el === outline || (el.getAttribute && el.getAttribute('data-shmakk-inspector'))) return;
     placeOutline(el);
   }
 
   function onClick(e) {
-    if (!ACTIVE) return;
+    if (!ACTIVE || PASSING) return;
     e.preventDefault();
     e.stopPropagation();
     var el = e.target;
@@ -287,13 +287,23 @@ const INSPECTOR_JS = `(function () {
 
   // ── right button ────────────────────────────────────────────────────────
   // The left button selects and drags, so the page's own controls are out of
-  // reach while editing. The right button replays the press a left click would
-  // send, at the same point, which selects what a left click selects and opens
-  // a details/summary, presses a button or runs a page handler. The browser
-  // menu never opens. src/components/canvas/rightClickAsLeftClick.ts does the
-  // same for same-origin canvases; the rules are kept identical.
+  // reach while editing. The right button is spare, and does one of two things
+  // with the press a left click would send, at the same point:
+  //
+  //   * on a control (a button, a summary, a label, a field, a link, anything
+  //     with a click handler) the press is handed to the page, so the component
+  //     opens or the button runs, the way a preview should behave;
+  //   * anywhere else it is a plain left click, which is how the canvas selects
+  //     a component.
+  //
+  // The browser menu never opens, and a link cannot navigate the frame away
+  // mid edit. src/components/canvas/rightClickAsLeftClick.ts does the same for
+  // same-origin canvases; the rules are kept identical.
 
   var REPLAYING = false;
+  // Set while a press belongs to the page: the inspector's own handlers step
+  // aside instead of swallowing the event.
+  var PASSING = false;
 
   function chrome(el) {
     if (!el || !el.getAttribute || el.nodeType !== 1) return true;
@@ -309,7 +319,33 @@ const INSPECTOR_JS = `(function () {
     return chrome(single) ? null : single;
   }
 
-  function replay(el, x, y) {
+  var ROLES = { button: 1, tab: 1, link: 1, checkbox: 1, radio: 1, menuitem: 1, switch: 1 };
+  var CONTROLS = { BUTTON: 1, SUMMARY: 1, LABEL: 1, SELECT: 1, OPTION: 1, INPUT: 1, TEXTAREA: 1, DETAILS: 1 };
+
+  // The nearest thing that reacts to a press, so a right click on a span inside
+  // a button presses the button, exactly as a left click would.
+  function control(el) {
+    for (var node = el; node && node.nodeType === 1; node = node.parentElement) {
+      var tag = node.tagName ? node.tagName.toUpperCase() : '';
+      if (CONTROLS[tag]) return tag === 'DETAILS' ? null : node;
+      if (tag === 'A' && node.hasAttribute('href')) return node;
+      var role = node.getAttribute && node.getAttribute('role');
+      if (role && ROLES[role]) return node;
+      if (node.onclick || (node.getAttribute && node.getAttribute('onclick'))) return node;
+      if (node === document.body || node === document.documentElement) return null;
+    }
+    return null;
+  }
+
+  // Keeps a link or a form from unloading the frame in the middle of an edit,
+  // while still letting the page's own click handlers run.
+  function holdNavigation(e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest('a[href]') || t.closest('form')) e.preventDefault();
+  }
+
+  function replay(el, x, y, pass) {
     var win = document.defaultView || window;
     var Mouse = win.MouseEvent;
     if (!Mouse || !el || !el.dispatchEvent) return;
@@ -319,6 +355,10 @@ const INSPECTOR_JS = `(function () {
     var up = { buttons: 0 };
     var pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 };
     REPLAYING = true;
+    if (pass) {
+      PASSING = true;
+      document.addEventListener('click', holdNavigation, true);
+    }
     try {
       if (Pointer) el.dispatchEvent(new Pointer('pointerdown', Object.assign({}, base, down, pointer)));
       el.dispatchEvent(new Mouse('mousedown', Object.assign({}, base, down)));
@@ -326,6 +366,10 @@ const INSPECTOR_JS = `(function () {
       el.dispatchEvent(new Mouse('mouseup', Object.assign({}, base, up)));
       el.dispatchEvent(new Mouse('click', Object.assign({}, base, up)));
     } finally {
+      if (pass) {
+        PASSING = false;
+        document.removeEventListener('click', holdNavigation, true);
+      }
       REPLAYING = false;
     }
   }
@@ -337,7 +381,8 @@ const INSPECTOR_JS = `(function () {
     var el = at(e.clientX, e.clientY);
     if (!el && e.target && e.target.nodeType === 1) el = e.target;
     if (!el || chrome(el)) return;
-    replay(el, e.clientX, e.clientY);
+    var hit = control(el);
+    replay(hit || el, e.clientX, e.clientY, !!hit);
   }
 
   // ── moving things around ────────────────────────────────────────────────
