@@ -14,6 +14,7 @@ import { CommandPalette } from '@/components/layout/CommandPalette';
 import { FolderPicker } from '@/components/layout/FolderPicker';
 import { PANES, RightDock } from '@/components/layout/RightDock';
 import { ChatView } from '@/components/chat/ChatView';
+import { DesignRail } from '@/components/design/DesignRail';
 import { HeaderSlotContext } from '@/components/layout/header-slot';
 
 // Secondary screens and the terminal (xterm) load on demand.
@@ -122,6 +123,8 @@ export function App() {
   useVisualViewport(setKeyboard);
   useDrawerSwipe(sidebarOpen, toggleSidebar, mobile && !dockOpen);
   const overlay = 'max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 max-lg:shadow-pop';
+  // With the sidebar closed in a design chat the rail stands in for it.
+  const designStudio = design && !mobile;
 
   if (!ready) {
     return <div className="grid h-full place-items-center"><div className="flex items-center gap-3 font-mono text-dim"><Spinner className="size-4" />starting shmakk…</div></div>;
@@ -132,12 +135,13 @@ export function App() {
     <div className="app-shell flex overflow-hidden" style={{ height: 'var(--app-h)' }}>
       <a href="#composer-input" className="absolute -left-[999px] top-2 z-[100] rounded-lg bg-accent px-2.5 py-1.5 text-accent-ink focus:left-2">Skip to message box</a>
 
-      {/* Sidebar: in-flow on wide screens, slide-over drawer on tablets and phones */}
+      {/* Sidebar: in-flow on wide screens, slide-over drawer on tablets and phones.
+          In design mode it folds down to the design rail instead of vanishing. */}
       <div
-        className={cn('shrink-0 overflow-hidden transition-[width,transform] duration-200 ease-out', overlay, sidebarOpen ? 'w-[272px] max-lg:w-[min(320px,86vw)]' : 'w-0 max-lg:w-[min(320px,86vw)] max-lg:-translate-x-full max-lg:shadow-none')}
-        inert={!sidebarOpen}
+        className={cn('shrink-0 overflow-hidden transition-[width,transform] duration-200 ease-out', overlay, sidebarOpen ? 'w-[272px] max-lg:w-[min(320px,86vw)]' : designStudio ? 'w-14' : 'w-0 max-lg:w-[min(320px,86vw)] max-lg:-translate-x-full max-lg:shadow-none')}
+        inert={!sidebarOpen && !designStudio}
       >
-        <Sidebar />
+        {sidebarOpen ? <Sidebar /> : designStudio ? <DesignRail /> : null}
       </div>
       {sidebarOpen ? <div className="fixed inset-0 z-30 hidden animate-fade bg-black/50 max-lg:block" onClick={() => toggleSidebar(false)} aria-hidden /> : null}
 

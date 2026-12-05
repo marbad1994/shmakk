@@ -18,6 +18,10 @@ const INSPECTOR_JS = `(function () {
   var SELECTED = null;
   var outline = null;
   var _uid = 0;
+  var LAYOUT = 'off';   // 'off' | 'snap' | 'free'
+  var DRAG = null;
+  var guide = null;
+  var GRID = 8;
 
   // Computed properties we surface (and let the user override inline) even when
   // the element has no inline style of its own.
@@ -131,11 +135,25 @@ const INSPECTOR_JS = `(function () {
 
   function serialize() {
     var clone = document.documentElement.cloneNode(true);
-    var remove = clone.querySelectorAll('[data-shmakk-inspector]');
+    var remove = clone.querySelectorAll('[data-shmakk-inspector],[data-shmakk-guide]');
     for (var i = 0; i < remove.length; i++) {
       if (remove[i].parentNode) remove[i].parentNode.removeChild(remove[i]);
     }
+    var dragging = clone.querySelectorAll('[data-shmakk-dragging]');
+    for (var j = 0; j < dragging.length; j++) dragging[j].removeAttribute('data-shmakk-dragging');
     return '<!DOCTYPE html>' + clone.outerHTML;
+  }
+
+  // Keyboard nudges arrive in bursts; one save after the burst is enough.
+  var pushTimer = null;
+  function pushSoon() {
+    if (!SELECTED) return;
+    var el = SELECTED;
+    if (pushTimer) clearTimeout(pushTimer);
+    pushTimer = setTimeout(function () {
+      pushTimer = null;
+      post({ type: 'updated', ok: true, id: uid(el), html: serialize(), moved: 'nudge' });
+    }, 260);
   }
 
   function onOver(e) {
@@ -156,25 +174,164 @@ const INSPECTOR_JS = `(function () {
 
   function onKey(e) {
     if (!ACTIVE) return;
-    if (e.key === 'Escape') select(null);
+    if (e.key === 'Escape') { select(null); return; }
+    if (LAYOUT !== 'free' || !SELECTED) return;
+    var map = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    var step = map[e.key];
+    if (!step) return;
+    e.preventDefault();
+    var delta = e.shiftKey ? 10 : 1;
+    if (getComputedStyle(SELECTED).position === 'static') SELECTED.style.position = 'relative';
+    SELECTED.style.left = (num(SELECTED.style.left) + step[0] * delta) + 'px';
+    SELECTED.style.top = (num(SELECTED.style.top) + step[1] * delta) + 'px';
+    placeOutline(SELECTED);
+    pushSoon();
+  }
+
+  // ── moving things around ────────────────────────────────────────────────
+  // Two modes, both of which end up as inline style or DOM order, so the saved
+  // file is exactly what the canvas shows:
+  //   snap: the element stays in the flow and is reordered among its siblings.
+  //   free: it keeps its space and is nudged with relative left/top, so nothing
+  //         else on the page jumps while it moves.
+
+  function own(el) { return !el || (el.getAttribute && (el.getAttribute('data-shmakk-inspector') || el.getAttribute('data-shmakk-guide') || el.getAttribute('data-shmakk-dragging'))); }
+  function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+
+  function mkGuide() {
+    if (guide) return guide;
+    guide = document.createElement('div');
+    guide.setAttribute('data-shmakk-guide', '1');
+    guide.style.cssText = 'position:fixed;display:none;pointer-events:none;z-index:2147483645;background:#8b5cf6;border-radius:2px;height:3px';
+    (document.body || document.documentElement).appendChild(guide);
+    return guide;
+  }
+  function hideGuide() { if (guide) guide.style.display = 'none'; }
+
+  function onDown(e) {
+    if (!ACTIVE || LAYOUT === 'off' || e.button !== 0) return;
+    var el = e.target;
+    if (own(el) || el === document.body || el === document.documentElement) return;
+    DRAG = {
+      el: el,
+      parent: el.parentElement,
+      startLeft: num(el.style.left),
+      startTop: num(el.style.top),
+      staticPos: getComputedStyle(el).position === 'static',
+      sx: e.clientX,
+      sy: e.clientY,
+      moved: false,
+      target: null,
+    };
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function snapTarget(x, y) {
+    if (!DRAG || !DRAG.parent) return null;
+    var kids = Array.prototype.filter.call(DRAG.parent.children, function (c) {
+      return c !== DRAG.el && !own(c) && c.tagName.toLowerCase() !== 'script';
+    });
+    if (!kids.length) return null;
+    var best = null, bestDist = Infinity, before = true;
+    for (var pass = 0; pass < 2 && !best; pass++) {
+      for (var i = 0; i < kids.length; i++) {
+        var r = kids[i].getBoundingClientRect();
+        if (pass === 0 && (x < r.left || x > r.right || y < r.top - 40 || y > r.bottom + 40)) continue;
+        var mid = r.top + r.height / 2;
+        var d = Math.abs(y - mid);
+        if (d < bestDist) { bestDist = d; best = kids[i]; before = y < mid; }
+      }
+    }
+    return best ? { ref: best, before: before } : null;
+  }
+
+  function showSnap(x, y) {
+    var hit = snapTarget(x, y);
+    DRAG.target = hit;
+    var g = mkGuide();
+    if (!hit) { g.style.display = 'none'; return; }
+    var r = hit.ref.getBoundingClientRect();
+    g.style.display = 'block';
+    g.style.left = r.left + 'px';
+    g.style.width = r.width + 'px';
+    g.style.top = Math.round(hit.before ? r.top - 2 : r.bottom) + 'px';
+  }
+
+  function onMove(e) {
+    if (!ACTIVE || !DRAG) return;
+    var dx = e.clientX - DRAG.sx;
+    var dy = e.clientY - DRAG.sy;
+    if (!DRAG.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    if (!DRAG.moved) {
+      DRAG.moved = true;
+      DRAG.el.setAttribute('data-shmakk-dragging', '1');
+      post({ type: 'dragging', on: true, id: uid(DRAG.el), mode: LAYOUT });
+    }
+    e.preventDefault();
+    if (LAYOUT === 'free') {
+      if (DRAG.staticPos) { DRAG.el.style.position = 'relative'; DRAG.staticPos = false; }
+      DRAG.el.style.left = Math.round(DRAG.startLeft + dx) + 'px';
+      DRAG.el.style.top = Math.round(DRAG.startTop + dy) + 'px';
+      placeOutline(DRAG.el);
+    } else {
+      showSnap(e.clientX, e.clientY);
+    }
+  }
+
+  function onUp() {
+    if (!DRAG) return;
+    var d = DRAG;
+    DRAG = null;
+    hideGuide();
+    if (!d.moved) return;
+    d.el.removeAttribute('data-shmakk-dragging');
+    post({ type: 'dragging', on: false, mode: LAYOUT });
+    if (LAYOUT === 'free') {
+      // Free placement lands on whole pixels, no snapping: the person decides.
+      d.el.style.left = Math.round(num(d.el.style.left)) + 'px';
+      d.el.style.top = Math.round(num(d.el.style.top)) + 'px';
+      placeOutline(d.el);
+      post({ type: 'updated', ok: true, id: uid(d.el), html: serialize(), moved: 'free' });
+      return;
+    }
+    if (d.target && d.target.ref && d.parent) {
+      try {
+        d.parent.insertBefore(d.el, d.target.before ? d.target.ref : d.target.ref.nextSibling);
+        placeOutline(d.el);
+        post({ type: 'updated', ok: true, id: uid(d.el), html: serialize(), moved: 'snap' });
+      } catch (err) {
+        post({ type: 'updated', ok: false, error: 'move failed' });
+      }
+    }
   }
 
   function enable() {
     if (ACTIVE) return;
     ACTIVE = true;
     addOutline();
+    mkGuide();
     document.addEventListener('mouseover', onOver, true);
     document.addEventListener('click', onClick, true);
     document.addEventListener('keydown', onKey, true);
-    post({ type: 'mode', enabled: true });
+    document.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    post({ type: 'mode', enabled: true, layout: LAYOUT });
   }
 
   function disable() {
     ACTIVE = false;
+    LAYOUT = 'off';
+    DRAG = null;
     hideOutline();
+    hideGuide();
     document.removeEventListener('mouseover', onOver, true);
     document.removeEventListener('click', onClick, true);
     document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('pointerdown', onDown, true);
+    window.removeEventListener('pointermove', onMove, true);
+    window.removeEventListener('pointerup', onUp, true);
     post({ type: 'mode', enabled: false });
   }
 
@@ -193,6 +350,13 @@ const INSPECTOR_JS = `(function () {
     if (!msg || msg.source !== KEY) return;
     if (msg.type === 'enable') { enable(); return; }
     if (msg.type === 'disable') { disable(); return; }
+    if (msg.type === 'layout') {
+      LAYOUT = msg.mode === 'snap' || msg.mode === 'free' ? msg.mode : 'off';
+      if (LAYOUT !== 'off') enable();
+      hideGuide();
+      post({ type: 'layout', mode: LAYOUT });
+      return;
+    }
     if (msg.type === 'clear') { select(null); return; }
     if (msg.type === 'update') {
       var el = byId(msg.id);

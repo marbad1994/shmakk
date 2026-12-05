@@ -26,6 +26,7 @@ const { createProjects } = require('./projects');
 const { createAutomations } = require('./automations');
 const { createMakkros } = require('./makkros');
 const design = require('./design');
+const studio = require('./design-studio');
 const { injectInspector } = require('./inspector');
 const { createPreviewServer } = require('./preview');
 const endpoints = require('../endpoints');
@@ -375,6 +376,26 @@ async function startWebServer(opts = {}) {
       return fs.readFile(hit.file, (err, data) => {
         if (err) return send(res, 404, 'not found');
         res.writeHead(200, { 'content-type': hit.type, 'content-length': data.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': design.ARTIFACT_CSP, 'referrer-policy': 'no-referrer' });
+        res.end(data);
+      });
+    }
+
+    // Design exports: a signed zip download (bundles live in the studio dir).
+    if (pathname.startsWith('/design-export/')) {
+      const [, , convId, sig, ...rest] = pathname.split('/');
+      if (!design.verifySig(app.artifactSecret, convId, sig)) return send(res, 404, 'not found');
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 404, 'not found');
+      const hit = studio.exportFile(design.ensureDir(convId), rest.join('/'));
+      if (!hit) return send(res, 404, 'not found');
+      return fs.readFile(hit.file, (err, data) => {
+        if (err) return send(res, 404, 'not found');
+        res.writeHead(200, {
+          'content-type': hit.type,
+          'content-length': data.length,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'content-disposition': `attachment; filename="${hit.name}"`,
+        });
         res.end(data);
       });
     }

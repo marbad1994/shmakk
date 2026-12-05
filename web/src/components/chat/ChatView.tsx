@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown } from 'lucide-react';
+import { ArrowDown, PanelLeftOpen } from 'lucide-react';
 import type { Item } from '@/lib/types';
 import { useApp } from '@/store/app';
 import { cn } from '@/lib/utils';
@@ -10,21 +10,14 @@ import { Composer } from './Composer';
 import { Welcome } from './Welcome';
 import { RepoBar } from './RepoBar';
 import { DesignPreview } from './DesignPreview';
+import { LogoMaker } from '@/components/design/LogoMaker';
+import { DesignSystem } from '@/components/design/DesignSystem';
 import { useIsMobile } from '@/hooks/useMobile';
 import { Segmented } from '@/components/ui/misc';
+import { Tip } from '@/components/ui/tooltip';
+import { SPLIT_DEFAULT, SPLIT_MAX, SPLIT_MIN, useDesign } from '@/store/design';
 
 const EMPTY: Item[] = [];
-
-// Width of the chat column in design mode, in px, remembered across reloads.
-const SPLIT_KEY = 'shmakk.designSplit';
-const SPLIT_MIN = 300;
-const SPLIT_MAX = 900;
-function loadSplit(): number | null {
-  try {
-    const n = Number(localStorage.getItem(SPLIT_KEY));
-    return Number.isFinite(n) && n >= SPLIT_MIN && n <= SPLIT_MAX ? n : null;
-  } catch { return null; }
-}
 
 export function ChatView() {
   const activeId = useApp((s) => s.activeId);
@@ -37,12 +30,16 @@ export function ChatView() {
   const running = activity !== null;
   const mode = useApp((s) => conv?.mode ?? s.mode);
   const mobile = useIsMobile();
-  const [pane, setPane] = useState<'chat' | 'preview'>('chat');
-  const [split, setSplit] = useState<number | null>(loadSplit);
+  const [mobileTab, setMobileTab] = useState<'chat' | 'workspace'>('chat');
   const splitBox = useRef<HTMLDivElement>(null);
+  const split = useDesign((s) => s.split);
+  const setSplit = useDesign((s) => s.setSplit);
+  const chatHidden = useDesign((s) => s.chatHidden);
+  const setChatHidden = useDesign((s) => s.setChatHidden);
+  const pane = useDesign((s) => s.pane);
   const tick = useApp((s) => (s.activeId ? s.designTick[s.activeId] || 0 : 0));
   // On a phone, jump to the preview the first time a design gets files.
-  useEffect(() => { if (mode === 'design' && mobile && tick === 1) setPane('preview'); }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (mode === 'design' && mobile && tick === 1) setMobileTab('workspace'); }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const voice = useVoice();
   const scroller = useRef<HTMLDivElement>(null);
@@ -87,22 +84,35 @@ export function ChatView() {
 
   const design = mode === 'design';
 
-  // Drag the divider to resize the chat column, which resizes the preview.
-  const clampSplit = (w: number, total: number) => Math.round(Math.min(Math.max(SPLIT_MIN, w), Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, total - 320))));
-  // A narrower window must not leave the chat column wider than the pane.
-  useEffect(() => {
-    if (!design || split === null) return;
-    const onResize = () => {
-      const box = splitBox.current;
-      if (box) setSplit(clampSplit(split, box.clientWidth));
+  // Drag the divider to resize the chat column, which resizes the preview. The
+  // width is persisted on release only, so a drag does not hammer localStorage.
+  const onDividerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const box = splitBox.current;
+    if (!box || e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    const left = box.getBoundingClientRect().left;
+    handle.setPointerCapture(e.pointerId);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const move = (ev: PointerEvent) => setSplit(ev.clientX - left, { total: box.clientWidth });
+    const done = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', done);
+      handle.removeEventListener('pointercancel', done);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setSplit(useDesign.getState().split, { persist: true, total: box.clientWidth });
     };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [design, split]); // eslint-disable-line react-hooks/exhaustive-deps
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', done);
+    handle.addEventListener('pointercancel', done);
+  };
+  const nudgeSplit = (dx: number) => setSplit(useDesign.getState().split + dx, { persist: true, total: splitBox.current?.clientWidth });
 
   const chat = (
-    <div className={cn('relative flex min-h-0 flex-col', design ? 'w-[min(460px,42%)] min-w-0 shrink-0 border-r border-line max-md:w-full max-md:flex-1 max-md:border-r-0' : 'flex-1', design && mobile && pane !== 'chat' && 'hidden')}
-      style={design && !mobile && split !== null ? { width: split } : undefined}>
+    <div className={cn('relative flex min-h-0 flex-col', design ? 'min-w-0 shrink-0 max-md:w-full max-md:flex-1' : 'flex-1', design && (chatHidden || (mobile && mobileTab !== 'chat')) && 'hidden')}
+      style={design && !mobile ? { width: split } : undefined}>
       {conv?.repo ? <RepoBar conv={conv} running={running} /> : null}
       <div ref={scroller} onScroll={onScroll} className="scroll-touch min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
         {loading ? (
@@ -130,18 +140,60 @@ export function ChatView() {
   );
   if (!design) return chat;
 
-  // Design mode: chat on the left, live preview on the right (tabs on a phone).
+  // Design mode: chat on the left, the studio on the right (tabs on a phone).
+  // Hiding the chat gives the preview the whole window; the divider is the
+  // only affordance that needs to stay, and it goes with the chat.
+  const workspace = (
+    <div className={cn('relative min-h-0 min-w-0 flex-1', mobile && mobileTab !== 'workspace' && 'hidden')}>
+      {pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} /> : <DesignPreview convId={activeId} running={running} />}
+      {chatHidden && !mobile ? (
+        <Tip label="Show the chat">
+          <button
+            type="button"
+            aria-label="Show the chat"
+            onClick={() => setChatHidden(false)}
+            className="absolute left-2 top-2 z-20 grid size-8 place-items-center rounded-lg border border-line bg-raised text-dim shadow-pop hover:text-fg [&_svg]:size-4"
+          >
+            <PanelLeftOpen />
+          </button>
+        </Tip>
+      ) : null}
+    </div>
+  );
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 max-md:flex-col">
+    <div ref={splitBox} className="flex min-h-0 min-w-0 flex-1 max-md:flex-col">
       {mobile ? (
         <div className="flex shrink-0 justify-center border-b border-line bg-panel/60 py-1.5">
-          <Segmented label="Pane" value={pane} onChange={setPane} options={[{ value: 'chat', label: 'chat' }, { value: 'preview', label: 'preview' }]} />
+          <Segmented
+            label="Pane"
+            value={mobileTab}
+            onChange={setMobileTab}
+            options={[{ value: 'chat', label: 'chat' }, { value: 'workspace', label: pane === 'preview' ? 'preview' : pane === 'logo' ? 'logo' : 'system' }]}
+          />
         </div>
       ) : null}
       {chat}
-      <div className={cn('min-h-0 min-w-0 flex-1', mobile && pane !== 'preview' && 'hidden')}>
-        <DesignPreview convId={activeId} running={running} />
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize the chat column"
+        aria-valuenow={split}
+        aria-valuemin={SPLIT_MIN}
+        aria-valuemax={SPLIT_MAX}
+        tabIndex={chatHidden ? -1 : 0}
+        onPointerDown={onDividerDown}
+        onDoubleClick={() => setSplit(SPLIT_DEFAULT, { persist: true })}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeSplit(e.shiftKey ? -48 : -16); }
+          else if (e.key === 'ArrowRight') { e.preventDefault(); nudgeSplit(e.shiftKey ? 48 : 16); }
+          else if (e.key === 'Home') { e.preventDefault(); setSplit(SPLIT_DEFAULT, { persist: true }); }
+        }}
+        className={cn('group relative z-10 -ml-1 w-2 shrink-0 cursor-col-resize touch-none focus-visible:outline-none max-md:hidden', chatHidden && 'hidden')}
+      >
+        <span className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-line transition-colors group-hover:bg-accent group-focus-visible:bg-accent" />
       </div>
+      {workspace}
     </div>
   );
 }

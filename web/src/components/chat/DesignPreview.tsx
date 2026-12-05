@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, History, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Save, Smartphone, Tablet } from 'lucide-react';
+import { Check, ChevronDown, Code2, Copy, ExternalLink, FileCode, History, Minus, Monitor, MousePointerClick, Palette, PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Save, Shapes, Smartphone, Tablet } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn, copyText, relTime } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useHeaderSlot } from '@/components/layout/header-slot';
+import { useDesign } from '@/store/design';
 import { Button } from '@/components/ui/button';
 import { CodeView, langFromPath } from '@/components/ui/code-view';
 import { Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ElementEditor, type Selection, type SelectedDetail } from './ElementEditor';
 
 interface DesignData {
@@ -62,6 +63,11 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const canvasRef = useRef<HTMLDivElement>(null);
   const convTitle = useApp((s) => s.convs.find((c) => c.id === convId)?.title);
   const slot = useHeaderSlot();
+  const setPane = useDesign((s) => s.setPane);
+  const layout = useDesign((s) => s.layout);
+  const setLayout = useDesign((s) => s.setLayout);
+  const chatHidden = useDesign((s) => s.chatHidden);
+  const setChatHidden = useDesign((s) => s.setChatHidden);
 
   useEffect(() => { setFile(null); setVersion(null); setShowCode(false); setEditMode(false); setSelection(null); }, [convId]);
   const pages = useMemo(() => {
@@ -243,6 +249,27 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         </DropdownMenuContent>
       </DropdownMenu>
       <Tip label={version !== null ? 'Edit the current design only' : editMode ? 'Done editing' : 'Edit on canvas'}><Button variant="ghost" size="icon-sm" aria-label="Edit on canvas" aria-pressed={editMode} disabled={version !== null} onClick={toggleEdit} className={editMode ? 'bg-accent/10 text-accent' : undefined}><MousePointerClick /></Button></Tip>
+      {editMode ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="font-mono" aria-label="Layout mode">{layout === 'off' ? 'Move: off' : layout === 'snap' ? 'Move: snap' : 'Move: free'}</Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuLabel>Drag layout</DropdownMenuLabel>
+            <DropdownMenuRadioGroup value={layout} onValueChange={(v) => { setLayout(v as 'off' | 'snap' | 'free'); postFrame({ type: 'layout', mode: v }); }}>
+              <DropdownMenuRadioItem value="off">Off — select to edit only</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="snap">Snap — drag with spacing guides</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="free">Free — drag anywhere</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild><Button variant="ghost" size="sm" aria-label="Design tools"><Palette />Studio</Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuLabel>Design tools</DropdownMenuLabel>
+          <DropdownMenuItem onSelect={() => setPane('logo')}><Shapes />Logo maker</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setPane('system')}><Palette />Design system</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <Tip label={showCode ? 'Show preview' : 'Show code'}><Button variant="ghost" size="icon-sm" aria-label="Toggle code" aria-pressed={showCode} onClick={() => setShowCode((v) => !v)} className={showCode ? 'bg-accent/10 text-accent' : undefined}><Code2 /></Button></Tip>
       <Tip label={saved ? 'Saved to Artefacts' : 'Save this file as an artefact'}>
         <Button variant="ghost" size="icon-sm" aria-label="Save as artefact" disabled={!current || !data || saveArtefact.isPending} onClick={() => saveArtefact.mutate()} className={saved ? 'text-accent' : undefined}>
@@ -250,6 +277,7 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         </Button>
       </Tip>
       <Tip label="Open in a new tab"><Button variant="ghost" size="icon-sm" aria-label="Open in a new tab" onClick={() => src && window.open(src, '_blank', 'noopener')}><ExternalLink /></Button></Tip>
+      <Tip label={chatHidden ? 'Show the chat' : 'Hide the chat'}><Button variant="ghost" size="icon-sm" aria-label={chatHidden ? 'Show the chat' : 'Hide the chat'} onClick={() => setChatHidden(!chatHidden)} className="max-md:hidden">{chatHidden ? <PanelLeftOpen /> : <PanelLeftClose />}</Button></Tip>
     </div>
   );
 
@@ -281,7 +309,7 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
           <div className={cn('mx-auto h-full transition-[width] duration-200', WIDTH[device] && 'py-4')} style={{ width: WIDTH[device] ? `min(${WIDTH[device]}px, 100%)` : '100%' }}>
             {/* Opaque-origin sandbox: the design can run scripts but cannot reach the app. */}
             <iframe ref={frameRef} key={frameSrc ?? ''} title={`Preview of ${current}`} src={frameSrc ?? undefined} sandbox="allow-scripts allow-forms allow-modals allow-popups"
-              onLoad={() => { if (editMode) postFrame({ type: 'enable' }); }}
+              onLoad={() => { if (editMode) { postFrame({ type: 'enable' }); postFrame({ type: 'layout', mode: layout }); } }}
               style={zoom === 1 ? undefined : { zoom }}
               className={cn('size-full border-0 bg-white', WIDTH[device] && 'rounded-xl shadow-pop ring-1 ring-line')} />
           </div>

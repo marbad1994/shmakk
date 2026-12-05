@@ -64,7 +64,44 @@ cloud-to-desktop and moves, SSH reverse tunnel for remote (local) sessions.
 - [ ] Resume-after-pause behavior test (mid-conversation move)
 - [x] Tests for bundle export/import round-trip and tar traversal rejection
 
-## shmakk plans
+## Design mode: layout tools, logo maker, design system
 
-## shmakk plans
+Builds on the existing design mode (live HTML preview, versions, canvas edit).
+Adds three things: a snap/free layout mode inside the preview, a logo maker
+that writes a full brand kit, and an editable design system (tokens) with
+export bundles. The left sidebar folds to a design rail in design mode.
+
+### Backend (done)
+
+- [x] `src/webui/design-studio.js`: logo generation, SVG sanitize/recolor,
+      PNG raster export, favicon.ico, `saveLogo`, `listLogos`, raster image
+      generation, tokens (read/write/infer), CSS/DTCG/Tokens Studio export,
+      Figma/Canva zip bundles
+- [x] `src/webui/api.js`: `/logo`, `/logo/image`, `/logo/save`, `/logo` GET,
+      `/tokens` GET/PUT/apply, `/export` routes
+
+### Frontend
+
+- [x] `web/src/store/design.ts`: split width, chat-hidden, pane and layout
+      mode, persisted per browser
+- [x] `web/src/components/design/DesignRail.tsx`: thin rail in design mode
+- [x] `web/src/App.tsx`: fold the sidebar to the rail when closed in design
+- [x] `web/src/components/chat/ChatView.tsx`: resizable split divider,
+      hide/show chat, pane switch (preview / logo / system), mobile tabs
+- [x] `web/src/components/design/LogoMaker.tsx`: brief, generate, save, copy,
+      saved logos list, raster illustration
+- [x] `src/webui/inspector.js`: snap/free layout mode in the injected script
+
+### Frontend (remaining)
+
+- [ ] `web/src/components/design/DesignSystem.tsx`: token editor (colours,
+      type, spacing, radius, shadows), CSS preview, apply-to-design, export
+- [ ] `web/src/components/chat/DesignPreview.tsx`: wire layout-mode toggle
+      (snap/free) into the toolbar and `postFrame`
+- [ ] `DesignPreview`: send the stored layout mode to the iframe on load/change
+- [ ] `DesignPreview`: Studio menu (logo maker / design system) plus a
+      show/hide-chat control in the toolbar
+- [ ] Export menu UI (Figma / Canva) reachable from the toolbar or the
+      design-system pane
+- [ ] Typecheck + build + lint the web app
 

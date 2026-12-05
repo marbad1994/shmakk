@@ -27,6 +27,7 @@ const { workspaceWarning } = require('../safety');
 const terminal = require('./terminal');
 const { createGitHub, GitHubError } = require('./github');
 const design = require('./design');
+const studio = require('./design-studio');
 const { AutomationError } = require('./automations');
 const store = require('./store');
 const artefacts = require('./artefacts');
@@ -1302,6 +1303,97 @@ function createApi(app) {
     const r = await app.chat.send(conv.id, prompt, { mode: 'ask', hint: design.elementEditHint(String(body.file || ''), el) });
     if (!r.ok) throw new HttpError(409, r.error);
     return { ok: true };
+  });
+
+  // ── design studio: logo maker, design system, export bundles ──────────
+
+  add('POST', '/api/design/:id/logo', async ({ params, body }) => {
+    const conv = designConv(params.id);
+    const prompt = String((body && body.prompt) || '').trim();
+    if (!prompt) throw new HttpError(400, 'describe the brand first');
+    try {
+      return await studio.generateLogos({
+        prompt,
+        brand: String((body && body.brand) || '').trim(),
+        style: String((body && body.style) || '').trim(),
+        count: body && body.count,
+      });
+    } catch (e) {
+      throw new HttpError(502, e.message);
+    }
+  });
+  // A raster logo or illustration, straight into the design folder.
+  add('POST', '/api/design/:id/logo/image', async ({ params, body }) => {
+    const conv = designConv(params.id);
+    const prompt = String((body && body.prompt) || '').trim();
+    if (!prompt) throw new HttpError(400, 'describe the image first');
+    try {
+      return await studio.generateImage({
+        dir: design.ensureDir(conv.id),
+        prompt,
+        size: String((body && body.size) || '1024x1024'),
+        name: String((body && body.name) || '').trim() || undefined,
+      });
+    } catch (e) {
+      throw new HttpError(502, e.message);
+    }
+  });
+  add('GET', '/api/design/:id/logo', ({ params }) => {
+    const conv = designConv(params.id);
+    return { logos: studio.listLogos(design.ensureDir(conv.id)) };
+  });
+  add('POST', '/api/design/:id/logo/save', async ({ params, body }) => {
+    const conv = designConv(params.id);
+    try {
+      const saved = await studio.saveLogo(design.ensureDir(conv.id), {
+        name: String((body && body.name) || '').trim() || 'logo',
+        mark: body && body.mark,
+        full: body && body.full,
+      });
+      app.broadcast({ t: 'design.changed', convId: conv.id });
+      return saved;
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  });
+
+  add('GET', '/api/design/:id/tokens', ({ params, query }) => {
+    const conv = designConv(params.id);
+    const dir = design.ensureDir(conv.id);
+    if (query && query.infer === '1') return { tokens: studio.inferTokens(dir), inferred: true };
+    const tokens = studio.readTokens(dir);
+    return { tokens, css: studio.tokensToCss(tokens), studio: studio.tokensToStudio(tokens), dtcg: studio.tokensToDtcg(tokens) };
+  });
+  add('PUT', '/api/design/:id/tokens', ({ params, body }) => {
+    const conv = designConv(params.id);
+    const tokens = studio.writeTokens(design.ensureDir(conv.id), body && body.tokens);
+    app.broadcast({ t: 'design.changed', convId: conv.id });
+    return { tokens, css: studio.tokensToCss(tokens) };
+  });
+  // Hand the system to the agent so it rewrites the design against the tokens.
+  add('POST', '/api/design/:id/tokens/apply', async ({ params }) => {
+    const conv = designConv(params.id);
+    if (conv.run) throw new HttpError(409, 'wait for the current run to finish');
+    const tokens = studio.readTokens(design.ensureDir(conv.id));
+    const names = tokens.colors.map((c) => `--color-${c.name}`).join(', ');
+    const r = await app.chat.send(conv.id, 'Refactor the design to use the design system', {
+      mode: 'ask',
+      hint: [
+        'The design system is saved as tokens.css in the design folder, next to the pages.',
+        `Use it: link it with <link rel="stylesheet" href="tokens.css"> and replace hard-coded colours, font sizes, spacing and radii with the custom properties (${names}, --text-*, --space-*, --radius-*, --shadow-*).`,
+        'Keep the layout and copy identical. Only swap literal values for tokens, in every screen.',
+      ].join('\n'),
+    });
+    if (!r.ok) throw new HttpError(409, r.error);
+    return { ok: true };
+  });
+
+  add('POST', '/api/design/:id/export', ({ params, body }) => {
+    const conv = designConv(params.id);
+    const dir = design.ensureDir(conv.id);
+    const target = String((body && body.target) || 'figma');
+    const bundle = studio.buildExport(dir, { target, title: conv.title });
+    return { ...bundle, url: `/design-export/${conv.id}/${design.sign(app.artifactSecret, conv.id)}/${bundle.name}` };
   });
 
   // ── cowork: automations (manual, scheduled, webhook) ──────────────────

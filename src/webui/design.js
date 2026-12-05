@@ -21,6 +21,7 @@ const TYPES = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
   '.avif': 'image/avif', '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff', '.heic': 'image/heic', '.heif': 'image/heif',
   '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8',
+  '.zip': 'application/zip',
 };
 
 function designsRoot() { return path.join(store.stateDir(), 'designs'); }
@@ -168,6 +169,16 @@ function sign(secret, convId) {
   return crypto.createHmac('sha256', String(secret)).update(`artifact:${convId}`).digest('base64url').slice(0, 32);
 }
 
+// Constant-time check of a signed preview link, for handlers that resolve the
+// file themselves (export bundles live in .studio, not in the canvas).
+function verifySig(secret, convId, sig) {
+  if (designDir(convId) === null) return false;
+  const want = sign(secret, convId);
+  const a = Buffer.from(String(sig || ''));
+  const b = Buffer.from(want);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 // Resolve an artifact request to a file inside the design folder, or null.
 function resolveArtifact(secret, convId, sig, relPath) {
   const dir = designDir(convId);
@@ -209,4 +220,4 @@ Working style
 - When refining, change only what was asked and keep the rest stable.
 - Finish with a short note: what you made, the key decisions, and one or two things worth trying next.`;
 
-module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, restore, writeFile, elementEditHint, sign, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, VERSIONS };
+module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, restore, writeFile, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, VERSIONS };
