@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { GripHorizontal, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { GripHorizontal, Move, PanelLeft, Plus, Save, Send, Sparkles, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -77,23 +77,35 @@ function isColor(prop: string, value: string): boolean {
 
 const LIST_ID = 'shmakk-css-props';
 
-/** Compact floating editor for the element selected in the live design frame. */
-export function ElementEditor({ convId, file, selection, running, postFrame, onClear, ai: aiEnabled = true }: {
+/**
+ * Compact editor for the element selected in the live design frame. It floats
+ * over the canvas by default and can be docked into the layers column instead,
+ * so it never sits on top of the element being edited.
+ */
+export function ElementEditor({ convId, file, selection, running, postFrame, onClear, onSave, ai: aiEnabled = true, placement = 'float', canDock = true, onTogglePlace }: {
   convId: string;
   file: string | null;
   selection: Selection;
   running: boolean;
   postFrame: (msg: Record<string, unknown>) => void;
   onClear: () => void;
+  /** Turn the selected element into a saved component. */
+  onSave?: () => void;
   /** Compare panes turn the AI prompt off: it always edits the working copy. */
   ai?: boolean;
+  /** 'dock' renders flush inside the side column; 'float' overlays the canvas. */
+  placement?: 'float' | 'dock';
+  /** Hidden where there is no room for a side column, such as a phone. */
+  canDock?: boolean;
+  onTogglePlace?: (next: 'float' | 'dock') => void;
 }) {
   const [text, setText] = useState('');
   const [rows, setRows] = useState<Row[]>([]);
   const [prompt, setPrompt] = useState('');
   // Where the panel has been dragged to, in px inside the preview pane. Null
-  // keeps it docked at the bottom centre, which is where it starts.
+  // keeps it at the bottom left, which is where it starts.
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const docked = placement === 'dock';
   const boxRef = useRef<HTMLDivElement>(null);
   const stopDrag = useRef<(() => void) | null>(null);
   useEffect(() => () => stopDrag.current?.(), []);
@@ -180,7 +192,7 @@ export function ElementEditor({ convId, file, selection, running, postFrame, onC
   // The header is the drag grip, so the panel can be parked anywhere in the
   // canvas instead of covering the element being edited.
   const startDrag = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
+    if (docked || e.button !== 0) return;
     const box = boxRef.current;
     const parent = box?.offsetParent as HTMLElement | null;
     if (!box || !parent) return;
@@ -213,10 +225,13 @@ export function ElementEditor({ convId, file, selection, running, postFrame, onC
   return (
     <div
       ref={boxRef}
-      style={pos ? { left: pos.x, top: pos.y } : undefined}
+      style={!docked && pos ? { left: pos.x, top: pos.y } : undefined}
       className={cn(
-        'pointer-events-auto absolute z-20 flex w-[min(28rem,calc(100%-1.5rem))] flex-col overflow-hidden rounded-xl border border-line bg-panel/95 shadow-pop backdrop-blur',
-        !pos && 'bottom-3 left-1/2 -translate-x-1/2',
+        'flex flex-col overflow-hidden bg-panel',
+        docked
+          ? 'min-h-0 w-full flex-1 rounded-none border-0'
+          : 'pointer-events-auto absolute z-20 w-[min(28rem,calc(100%-1.5rem))] rounded-xl border border-line bg-panel/95 shadow-pop backdrop-blur',
+        !docked && !pos && 'bottom-3 left-3',
       )}
     >
       <datalist id={LIST_ID}>
@@ -225,13 +240,26 @@ export function ElementEditor({ convId, file, selection, running, postFrame, onC
 
       <div
         onPointerDown={startDrag}
-        onDoubleClick={() => setPos(null)}
-        title="Drag to move · double-click to dock"
-        className="flex cursor-grab touch-none select-none items-center gap-2 border-b border-line px-3 py-2 active:cursor-grabbing"
+        onDoubleClick={() => { if (!docked) setPos(null); }}
+        title={docked ? undefined : 'Drag to move · double-click to reset'}
+        className={cn(
+          'flex touch-none select-none items-center gap-2 border-b border-line px-3 py-2',
+          docked ? 'flex-wrap' : 'cursor-grab active:cursor-grabbing',
+        )}
       >
-        <GripHorizontal className="size-3.5 shrink-0 text-faint" />
+        {docked ? null : <GripHorizontal className="size-3.5 shrink-0 text-faint" />}
         <span className="rounded-md bg-violet/10 px-1.5 py-0.5 font-mono text-[11px] leading-4 text-violet">&lt;{selection.detail.tag}&gt;</span>
         <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-faint" title={selection.detail.selector}>{selection.detail.selector}</span>
+        {canDock && onTogglePlace ? (
+          docked ? (
+            <Tip label="Float over the canvas"><Button variant="ghost" size="icon-sm" aria-label="Float over the canvas" onClick={() => onTogglePlace('float')}><Move /></Button></Tip>
+          ) : (
+            <Tip label="Dock beside the layers"><Button variant="ghost" size="icon-sm" aria-label="Dock beside the layers" onClick={() => onTogglePlace('dock')}><PanelLeft /></Button></Tip>
+          )
+        ) : null}
+        {onSave ? (
+          <Tip label="Save selection as component"><Button variant="ghost" size="icon-sm" aria-label="Save selection as component" onClick={onSave}><Save /></Button></Tip>
+        ) : null}
         <Tip label="Delete element"><Button variant="ghost" size="icon-sm" aria-label="Delete element" onClick={() => postFrame({ type: 'remove', id: selection.id })}><Trash2 /></Button></Tip>
         <Tip label="Deselect"><Button variant="ghost" size="icon-sm" aria-label="Deselect" onClick={onClear}><X /></Button></Tip>
       </div>
@@ -244,7 +272,7 @@ export function ElementEditor({ convId, file, selection, running, postFrame, onC
         </div>
       ) : null}
 
-      <div className="max-h-44 overflow-y-auto border-b border-line px-3 py-2.5">
+      <div className={cn('overflow-y-auto border-b border-line px-3 py-2.5', docked ? 'min-h-0 flex-1' : 'max-h-44')}>
         <div className="mb-1.5 flex items-center justify-between">
           <Label>Styles</Label>
           <Button size="sm" variant="ghost" className="h-6 gap-1 px-1.5 font-mono text-[11px]" onClick={addRow}><Plus />Add</Button>

@@ -1,83 +1,107 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownToLine, Blocks, Copy, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Blocks, Plus, RefreshCw, Search, Shapes } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { copyText } from '@/lib/utils';
+import { designPath, isConvId } from '@/lib/designApi';
 import { useDesign } from '@/store/design';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/misc';
 import { Tip } from '@/components/ui/tooltip';
 import { Dialog, DialogContent, DialogHeader } from '@/components/ui/dialog';
-
-interface SavedComponent {
-  id: string;
-  name: string;
-  category: string;
-  description: string;
-  tags: string[];
-  markup: string;
-  createdAt: number;
-  updatedAt: number;
-}
+import { deleteComponent, listComponents, saveComponent, type SavedComponent } from '@/api/componentApi';
+import { resolveComponentTheme, type ResolvedComponentTheme } from '../../../../src/lib/component-theme/theme-resolver';
+import { AtomPalette } from './AtomPalette';
+import { ComponentCard, ComponentThumb, useColorMode } from './ComponentCard';
+import { ComponentDetailModal } from './ComponentDetailModal';
+import { ReplaceComponents } from './ReplaceComponents';
 
 const CATEGORIES = ['navigation', 'hero', 'features', 'content', 'pricing', 'forms', 'cta', 'footer', 'app'];
-
-const CLOCK = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-const when = (ms: number) => {
-  if (!ms) return '';
-  const days = (Date.now() - ms) / 86_400_000;
-  return days < 1 ? 'today' : days < 7 ? `${Math.floor(days)}d ago` : CLOCK.format(new Date(ms));
-};
-
-/** A piece of markup, rendered on its own so the card shows the real thing. */
-function Thumb({ markup }: { markup: string }) {
-  const doc = useMemo(
-    () =>
-      `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">` +
-      `<style>html,body{margin:0;padding:0;background:#fff;overflow:hidden}body{padding:10px;box-sizing:border-box;` +
-      `zoom:.55;-moz-transform:scale(.55);-moz-transform-origin:0 0}</style></head><body>${markup}</body></html>`,
-    [markup],
-  );
-  return (
-    <iframe
-      title=""
-      aria-hidden
-      tabIndex={-1}
-      loading="lazy"
-      sandbox=""
-      srcDoc={doc}
-      className="pointer-events-none h-full w-full border-0 bg-white"
-    />
-  );
-}
 
 function emptyDraft(): SavedComponent {
   return { id: '', name: '', category: 'content', description: '', tags: [], markup: '', createdAt: 0, updatedAt: 0 };
 }
 
+type LibraryTab = 'atoms' | 'saved' | 'replace';
+
+const TABS: { id: LibraryTab; label: string; icon: typeof Shapes }[] = [
+  { id: 'atoms', label: 'Atoms', icon: Shapes },
+  { id: 'saved', label: 'Saved', icon: Blocks },
+  { id: 'replace', label: 'Replace', icon: RefreshCw },
+];
+
 /**
- * The component library: the pieces worth keeping from earlier designs.
+ * The component library pane.
  *
- * The list is the person's own work, so it is a place to look at the real
- * markup, not a palette of abstractions. Anything can be dropped straight into
- * the page being designed, which switches back to the studio and lets the
- * canvas place it.
+ * Three views share the slot: the atom palette (raw building blocks), the
+ * person's saved components (pieces worth keeping), and bulk replacement (edit
+ * a component once and update every instance in every design). Atoms and saved
+ * components both drop straight into the page being designed.
  */
 export function ComponentsPane({ convId }: { convId: string | null }) {
+  const [tab, setTab] = useState<LibraryTab>('atoms');
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-2">
+        {TABS.map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setTab(t.id)}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[12px] font-medium transition-colors ${
+                active ? 'border-accent/40 bg-accent/12 text-accent' : 'border-line text-dim hover:bg-hover hover:text-fg'
+              }`}
+            >
+              <Icon className="size-3.5" />
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === 'atoms' ? <AtomPalette convId={convId} /> : tab === 'replace' ? <ReplaceComponents convId={convId} /> : <SavedLibrary convId={convId} />}
+    </div>
+  );
+}
+
+/**
+ * The person's own saved components, as a searchable list of real markup.
+ *
+ * It is a place to look at what was made before, not a palette of abstractions;
+ * anything can be dropped straight into the page, which switches back to the
+ * studio and lets the canvas place it.
+ */
+function SavedLibrary({ convId }: { convId: string | null }) {
   const qc = useQueryClient();
   const requestInsert = useDesign((s) => s.requestInsert);
   const setPane = useDesign((s) => s.setPane);
   const [q, setQ] = useState('');
   const [category, setCategory] = useState<string>('all');
   const [draft, setDraft] = useState<SavedComponent | null>(null);
+  // The component the detail view is showing, or null when it is closed. The
+  // card's pencil sets `startInEdit`, so edit opens straight in the editor.
+  const [detail, setDetail] = useState<{ component: SavedComponent; startInEdit: boolean } | null>(null);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['components'],
-    queryFn: () => api.get<{ components: SavedComponent[] }>('/api/components'),
-  });
+  const { data, isLoading } = useQuery({ queryKey: ['components'], queryFn: listComponents });
   const all = data?.components ?? [];
+
+  // Same query key as the library drawer, so the design's colours are already
+  // cached and the cards cost no extra round trip.
+  const { data: tokenData } = useQuery({
+    queryKey: ['design-tokens', convId],
+    queryFn: () => api.get<{ tokens: unknown; css?: string }>(designPath(convId, '/tokens?infer=1')),
+    enabled: isConvId(convId),
+    staleTime: 30_000,
+  });
+  const mode = useColorMode();
+  const theme = useMemo(() => resolveComponentTheme(tokenData?.tokens, { mode }), [tokenData, mode]);
+  const tokensCss = tokenData?.css ?? '';
 
   const counts = useMemo(() => {
     const map = new Map<string, number>();
@@ -98,7 +122,7 @@ export function ComponentsPane({ convId }: { convId: string | null }) {
   // under the dialog; keeping the saved id makes the next save an update.
   const save = useMutation({
     mutationFn: (c: SavedComponent) =>
-      api.post<{ component: SavedComponent }>('/api/components', {
+      saveComponent({
         id: c.id || undefined,
         name: c.name,
         category: c.category,
@@ -115,14 +139,35 @@ export function ComponentsPane({ convId }: { convId: string | null }) {
   });
 
   const remove = useMutation({
-    mutationFn: (id: string) => api.del(`/api/components/${encodeURIComponent(id)}`),
+    mutationFn: (id: string) => deleteComponent(id),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['components'] }),
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  // The detail view saves in place: the list refreshes and the modal stays open
+  // on the component it just wrote, back in preview mode.
+  const saveDetail = useMutation({
+    mutationFn: (c: SavedComponent) =>
+      saveComponent({
+        id: c.id || undefined,
+        name: c.name,
+        category: c.category,
+        description: c.description,
+        tags: c.tags,
+        markup: c.markup,
+      }),
+    onSuccess: ({ component }) => {
+      void qc.invalidateQueries({ queryKey: ['components'] });
+      setDetail((d) => (d ? { ...d, component } : d));
+      toast.success(`Saved ${component.name}`);
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const insert = (c: SavedComponent) => {
     if (!convId) { toast.error('Open a design conversation first'); return; }
-    requestInsert(c.markup);
+    // Stamp the component id so bulk replacement can find this instance later.
+    requestInsert(c.markup, { componentId: c.id });
     setPane('preview');
   };
 
@@ -185,60 +230,47 @@ export function ComponentsPane({ convId }: { convId: string | null }) {
         ) : (
           <ul className="grid gap-2 pt-1">
             {shown.map((c) => (
-              <li key={c.id} className="overflow-hidden rounded-xl border border-line bg-panel">
-                <div className="h-32 overflow-hidden border-b border-line bg-white">
-                  <Thumb markup={c.markup} />
-                </div>
-                <div className="flex items-start gap-2 px-2.5 py-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[12.5px] font-medium text-fg">{c.name}</p>
-                    <p className="truncate text-[11px] text-dim">
-                      {c.category}
-                      {c.description ? ` · ${c.description}` : ''}
-                      {c.updatedAt ? ` · ${when(c.updatedAt)}` : ''}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center">
-                    <Tip label="Insert into the page">
-                      <Button variant="ghost" size="icon-sm" aria-label={`Insert ${c.name}`} onClick={() => insert(c)}>
-                        <ArrowDownToLine />
-                      </Button>
-                    </Tip>
-                    <Tip label="Copy the markup">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Copy ${c.name}`}
-                        onClick={() => copyText(c.markup).then(() => toast.success('Markup copied'))}
-                      >
-                        <Copy />
-                      </Button>
-                    </Tip>
-                    <Tip label="Edit">
-                      <Button variant="ghost" size="icon-sm" aria-label={`Edit ${c.name}`} onClick={() => setDraft(c)}>
-                        <Pencil />
-                      </Button>
-                    </Tip>
-                    <Tip label="Delete">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Delete ${c.name}`}
-                        className="hover:text-danger"
-                        onClick={() => { if (window.confirm(`Delete "${c.name}"? This cannot be undone.`)) remove.mutate(c.id); }}
-                      >
-                        <Trash2 />
-                      </Button>
-                    </Tip>
-                  </div>
-                </div>
-              </li>
+              <ComponentCard
+                key={c.id}
+                component={c}
+                theme={theme}
+                tokensCss={tokensCss}
+                onOpen={(component) => setDetail({ component, startInEdit: false })}
+                onEdit={(component) => setDetail({ component, startInEdit: true })}
+                onInsert={insert}
+                onDelete={(component) => remove.mutate(component.id)}
+              />
             ))}
           </ul>
         )}
       </div>
 
-      <ComponentDialog draft={draft} onChange={setDraft} onSave={(c) => save.mutate(c)} saving={save.isPending} />
+      <ComponentDialog
+        draft={draft}
+        onChange={setDraft}
+        onSave={(c) => save.mutate(c)}
+        saving={save.isPending}
+        theme={theme}
+        tokensCss={tokensCss}
+      />
+
+      <ComponentDetailModal
+        open={Boolean(detail)}
+        component={detail?.component ?? null}
+        tokens={tokenData?.tokens}
+        tokensCss={tokensCss}
+        mode={mode}
+        theme={theme}
+        categories={CATEGORIES}
+        startInEdit={detail?.startInEdit ?? false}
+        canAddToDesign={Boolean(convId)}
+        onClose={() => setDetail(null)}
+        onAddToDesign={(component) => {
+          setDetail(null);
+          insert(component);
+        }}
+        onSave={(component) => saveDetail.mutateAsync(component).then((r) => r.component)}
+      />
     </div>
   );
 }
@@ -255,11 +287,15 @@ function ComponentDialog({
   onChange,
   onSave,
   saving,
+  theme,
+  tokensCss,
 }: {
   draft: SavedComponent | null;
   onChange(c: SavedComponent | null): void;
   onSave(c: SavedComponent): void;
   saving: boolean;
+  theme: ResolvedComponentTheme;
+  tokensCss: string;
 }) {
   const [tags, setTags] = useState('');
   useEffect(() => { setTags(draft ? draft.tags.join(', ') : ''); }, [draft]);
@@ -317,8 +353,15 @@ function ComponentDialog({
           </div>
           <div className="grid content-start gap-1">
             <p className="text-[11.5px] text-dim">Preview</p>
-            <div className="h-64 overflow-hidden rounded-lg border border-line bg-white">
-              {draft.markup.trim() ? <Thumb markup={draft.markup} /> : <p className="p-3 text-[11.5px] text-dim">Nothing to show yet.</p>}
+            <div
+              className="h-64 overflow-hidden rounded-lg border border-line"
+              style={{ background: theme.variables['--component-surface'] ?? '#ffffff' }}
+            >
+              {draft.markup.trim() ? (
+                <ComponentThumb markup={draft.markup} tokensCss={tokensCss} theme={theme} />
+              ) : (
+                <p className="p-3 text-[11.5px] text-dim">Nothing to show yet.</p>
+              )}
             </div>
           </div>
         </div>

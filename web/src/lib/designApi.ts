@@ -68,5 +68,16 @@ export const captureBrowsePath = () => '/api/design-capture-browse';
 /** Capture whatever the shared live browser is on, into `convId` or a new design. */
 export const LIVE_CAPTURE_PATH = '/api/design-capture';
 
+/**
+ * Walk the site the shared browser is on and capture every screen it reaches.
+ * POSTs a body and answers with server-sent events, so it is read by
+ * `streamCrawl` in src/lib/crawlStream.ts rather than by `api.post`.
+ */
+export const CRAWL_PATH = '/api/design-capture-crawl';
+
+/** Every captured screen as one composed image; the tile order rides in its headers. */
+export const crawlSheetPath = (convId: string) =>
+  `/api/design-capture-crawl/sheet?convId=${encodeURIComponent(convId)}`;
+
 /** Forget the cookies stored for one host. */
 export const designSessionPath = (host: string) => `${DESIGN_SESSIONS_PATH}/${encodeURIComponent(host)}`;

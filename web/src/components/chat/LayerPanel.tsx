@@ -40,12 +40,18 @@ export function LayerPanel({
   onSelect,
   onMove,
   onClose,
+  embedded = false,
+  className,
 }: {
   nodes: LayerNode | null;
   selected: string | null;
   onSelect: (ref: string) => void;
   onMove: (from: string, target: string, where: LayerWhere) => void;
   onClose: () => void;
+  /** Rendered inside a column someone else owns, which brings the width and border. */
+  embedded?: boolean;
+  /** Height, mostly: the column may split itself with the element editor. */
+  className?: string;
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [drag, setDrag] = useState<string | null>(null);
@@ -161,7 +167,11 @@ export function LayerPanel({
   return (
     <section
       aria-label="Layers"
-      className="flex h-full w-[232px] shrink-0 flex-col border-r border-line bg-panel max-md:hidden"
+      className={cn(
+        'flex h-full min-h-0 flex-col bg-panel',
+        embedded ? 'w-full' : 'w-[232px] shrink-0 border-r border-line max-md:hidden',
+        className,
+      )}
     >
       <header className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line px-2.5">
         <Layers className="size-3.5 text-faint" />

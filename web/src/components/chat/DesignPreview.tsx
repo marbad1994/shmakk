@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Code2, Copy, ExternalLink, FileCode, Layers, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Smartphone, Tablet } from 'lucide-react';
+import { ChevronDown, Code2, Copy, ExternalLink, FileCode, Layers, Minus, Monitor, MousePointerClick, Palette, Plus, RotateCcw, Shapes, Smartphone, Tablet } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { designFilePath, designPath, designPathRoot, isConvId } from '@/lib/designApi';
 import { cn, copyText } from '@/lib/utils';
 import { useApp } from '@/store/app';
+import { useIsMobile } from '@/hooks/useMobile';
+import { isEditableTarget } from '@/hooks/useUndoRedoShortcuts';
+import { isDeleteKey } from '@/lib/canvasKeys';
 import { useHeaderSlot } from '@/components/layout/header-slot';
+import { useLibraryControl } from '@/components/preview/preview-layout';
 import { useDesign } from '@/store/design';
 import { Button } from '@/components/ui/button';
 import { CodeView, langFromPath } from '@/components/ui/code-view';
@@ -62,10 +66,18 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   const frameRef = useRef<HTMLIFrameElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const slot = useHeaderSlot();
+  // The component library lives beside the canvas; its compact toggle sits
+  // in this toolbar, next to Layers and Edit on canvas.
+  const library = useLibraryControl();
   const layout = useDesign((s) => s.layout);
   const setLayout = useDesign((s) => s.setLayout);
   const insert = useDesign((s) => s.insert);
   const clearInsert = useDesign((s) => s.clearInsert);
+  const editorPlace = useDesign((s) => s.editorPlace);
+  const setEditorPlace = useDesign((s) => s.setEditorPlace);
+  const mobile = useIsMobile();
+  // Below md the column is hidden, so a docked editor would have nowhere to go.
+  const docked = editorPlace === 'dock' && !mobile;
 
   useEffect(() => { setFile(null); setVersion(null); setShowCode(false); setEditMode(false); setSelection(null); setTree(null); }, [convId]);
   const pages = useMemo(() => {
@@ -92,6 +104,14 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['design-file', convId] }); },
     onError: (e: Error) => toast.error(e.message),
   });
+  // Save the selected element as a reusable component. The markup comes back
+  // from the inspector (serializeOne), already stripped of refs and chrome.
+  const saveSelection = useMutation({
+    mutationFn: ({ name, markup }: { name: string; markup: string }) =>
+      api.post('/api/components', { name, category: 'content', markup }),
+    onSuccess: () => { toast.success('Saved selection as a component'); void qc.invalidateQueries({ queryKey: ['components'] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
 
   const postFrame = useCallback((msg: Record<string, unknown>) => {
     frameRef.current?.contentWindow?.postMessage({ source: 'shmakk-inspector', ...msg }, '*');
@@ -111,20 +131,20 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   // A component from the library arrives as a request in the store; the canvas
   // may be showing another pane, or still loading, so park it until the
   // inspector says it is ready.
-  const pendingRef = useRef<string | null>(null);
+  const pendingRef = useRef<{ html: string; componentId: string | null } | null>(null);
   const readyRef = useRef(false);
   const flushRef = useRef<() => void>(() => {});
   flushRef.current = () => {
-    const html = pendingRef.current;
-    if (!html) return;
+    const pending = pendingRef.current;
+    if (!pending) return;
     pendingRef.current = null;
-    postFrame({ type: 'insert', markup: html });
+    postFrame({ type: 'insert', markup: pending.html, componentId: pending.componentId ?? undefined });
     clearInsert();
   };
 
   useEffect(() => {
     if (!insert) return;
-    pendingRef.current = insert.html;
+    pendingRef.current = { html: insert.html, componentId: insert.componentId };
     // Inserting needs the working copy and the canvas editor: a version view
     // and edit mode are both closed first, which reloads the frame.
     if (version !== null) { setVersion(null); return; }
@@ -137,15 +157,40 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
   currentRef.current = current;
   const saveRef = useRef(saveFile.mutate);
   saveRef.current = saveFile.mutate;
+  const saveSelectionRef = useRef(saveSelection.mutate);
+  saveSelectionRef.current = saveSelection.mutate;
+  const pendingSaveNameRef = useRef<string | null>(null);
+
+  // Ask the frame for the selected element's clean markup, then save it once
+  // the inspector answers. The name is parked so the result can pick it up.
+  const saveAsComponent = useCallback(() => {
+    if (!selection) return;
+    const detail = selection.detail;
+    const fallback = (detail?.text || detail?.tag || 'component').trim().slice(0, 60) || 'component';
+    const name = window.prompt('Name this component', fallback);
+    if (!name || !name.trim()) return;
+    pendingSaveNameRef.current = name.trim();
+    postFrame({ type: 'save-selection' });
+  }, [selection, postFrame]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       const frame = frameRef.current;
       if (!frame || e.source !== frame.contentWindow) return;
-      const d = e.data as { source?: string; type?: string; id?: string; detail?: SelectedDetail; html?: string; nodes?: LayerNode };
+      const d = e.data as { source?: string; type?: string; id?: string; detail?: SelectedDetail; html?: string; nodes?: LayerNode; ok?: boolean; markup?: string; error?: string };
       if (!d || d.source !== 'shmakk-inspector') return;
       if (d.type === 'tree' && d.nodes) {
         setTree(d.nodes);
+        return;
+      }
+      if (d.type === 'save-selection-result') {
+        const name = pendingSaveNameRef.current;
+        pendingSaveNameRef.current = null;
+        if (!d.ok || typeof d.markup !== 'string') {
+          toast.error(d.error || 'Nothing selected to save');
+          return;
+        }
+        saveSelectionRef.current({ name: name || 'component', markup: d.markup });
         return;
       }
       if (d.type === 'ready' || d.type === 'mode') {
@@ -205,6 +250,27 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
 
   const selectRef = useCallback((ref: string) => postFrame({ type: 'select', ref }), [postFrame]);
   const moveLayer = useCallback((ref: string, target: string, where: LayerWhere) => postFrame({ type: 'move', ref, target, where }), [postFrame]);
+
+  // Backspace and Delete take the selected element off the page, the same road
+  // the bin icon in the element editor takes. The frame handles the key while
+  // the page itself has focus; this covers focus left in the app.
+  const deleteSelection = useCallback(() => {
+    if (!selection) return;
+    postFrame({ type: 'remove', id: selection.id });
+    setSelection(null);
+  }, [postFrame, selection]);
+
+  useEffect(() => {
+    if (!editMode || !selection) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isDeleteKey(e)) return;
+      if (isEditableTarget(e.target)) return;
+      e.preventDefault();
+      deleteSelection();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editMode, selection, deleteSelection]);
 
   const toggleEdit = useCallback(() => {
     const next = !editMode;
@@ -271,6 +337,11 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
         </div>
       )}
 
+      {library.available ? (
+        <Tip label={library.open ? 'Hide the component library' : 'Show the component library'}>
+          <Button variant="ghost" size="icon-sm" aria-label="Component library" aria-pressed={library.open} onClick={library.toggle} className={cn('max-md:hidden', library.open ? 'bg-[var(--library-accent-soft)] text-[var(--library-accent)]' : undefined)}><Shapes /></Button>
+        </Tip>
+      ) : null}
       {editMode ? <Tip label={showLayers ? 'Hide layers' : 'Show layers'}><Button variant="ghost" size="icon-sm" aria-label="Layers" aria-pressed={showLayers} onClick={() => { setShowLayers((v) => !v); askTree(); }} className={showLayers ? 'bg-accent/10 text-accent' : undefined}><Layers /></Button></Tip> : null}
       <Tip label={version !== null ? 'Edit the current design only' : editMode ? 'Done editing' : 'Edit on canvas'}><Button variant="ghost" size="icon-sm" aria-label="Edit on canvas" aria-pressed={editMode} disabled={version !== null} onClick={toggleEdit} className={editMode ? 'bg-accent/10 text-accent' : undefined}><MousePointerClick /></Button></Tip>
       {editMode ? (
@@ -306,8 +377,33 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
       ) : null}
 
       <div className="flex min-h-0 flex-1">
-        {editMode && showLayers && !showCode ? (
-          <LayerPanel nodes={tree} selected={selection?.id ?? null} onSelect={selectRef} onMove={moveLayer} onClose={() => setShowLayers(false)} />
+        {editMode && !showCode && (showLayers || (docked && selection)) ? (
+          <div className="flex h-full w-[232px] shrink-0 flex-col border-r border-line bg-panel max-md:hidden">
+            {showLayers ? (
+              <LayerPanel
+                embedded
+                nodes={tree}
+                selected={selection?.id ?? null}
+                onSelect={selectRef}
+                onMove={moveLayer}
+                onClose={() => setShowLayers(false)}
+                className={docked && selection ? 'h-1/2 shrink-0 border-b border-line' : 'flex-1'}
+              />
+            ) : null}
+            {docked && selection ? (
+              <ElementEditor
+                convId={convId}
+                file={current}
+                selection={selection}
+                running={running}
+                postFrame={postFrame}
+                onClear={clearSelection}
+                onSave={saveAsComponent}
+                placement="dock"
+                onTogglePlace={setEditorPlace}
+              />
+            ) : null}
+          </div>
         ) : null}
         <div ref={canvasRef} className="relative min-h-0 flex-1 overflow-auto">
           {showCode ? (
@@ -338,9 +434,21 @@ export function DesignPreview({ convId, running }: { convId: string | null; runn
           when the zoomed preview scrolls. */}
       {editMode && !showCode ? (
         selection ? (
-          <div className="pointer-events-none absolute inset-0 z-20">
-            <ElementEditor convId={convId} file={current} selection={selection} running={running} postFrame={postFrame} onClear={clearSelection} />
-          </div>
+          docked ? null : (
+            <div className="pointer-events-none absolute inset-0 z-20">
+              <ElementEditor
+                convId={convId}
+                file={current}
+                selection={selection}
+                running={running}
+                postFrame={postFrame}
+                onClear={clearSelection}
+                onSave={saveAsComponent}
+                onTogglePlace={setEditorPlace}
+                canDock={!mobile}
+              />
+            </div>
+          )
         ) : (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-3 pb-3">
             <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-line bg-panel/95 py-1 pl-3 pr-1 shadow-pop backdrop-blur">

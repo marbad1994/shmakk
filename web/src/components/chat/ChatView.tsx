@@ -17,6 +17,7 @@ import { FloatingChatPanel } from './FloatingChatPanel';
 import { LogoMaker } from '@/components/design/LogoMaker';
 import { DesignSystem } from '@/components/design/DesignSystem';
 import { ComponentsPane } from '@/components/design/ComponentsPane';
+import { PreviewLayout } from '@/components/preview/preview-layout';
 import { useIsMobile } from '@/hooks/useMobile';
 import { Segmented } from '@/components/ui/misc';
 import { SPLIT_DEFAULT, SPLIT_MAX, SPLIT_MIN, useDesign } from '@/store/design';
@@ -155,10 +156,17 @@ export function ChatView() {
   // Design mode: chat on the left, the studio on the right (tabs on a phone).
   // Hiding the chat gives the preview the whole window; the divider is the
   // only affordance that needs to stay, and it goes with the chat.
+  // The library drawer lives beside the canvas, inside the workspace, so it
+  // takes width from the page rather than covering it. It is only offered next
+  // to the preview itself; the other panes already own the whole column.
   const workspace = (
-    <div className={cn('relative min-h-0 min-w-0 flex-1', mobile && mobileTab !== 'workspace' && 'hidden')}>
+    <PreviewLayout
+      convId={activeId}
+      showLibrary={pane === 'preview'}
+      className={cn(mobile && mobileTab !== 'workspace' && 'hidden')}
+    >
       {pane === 'captures' ? <CapturesView convId={activeId} /> : pane === 'logo' ? <LogoMaker convId={activeId} /> : pane === 'components' ? <ComponentsPane convId={activeId} /> : pane === 'system' ? <DesignSystem convId={activeId} running={running} /> : pane === 'history' ? <VersionHistory convId={activeId} running={running} /> : pane === 'compare' ? <CompareView convId={activeId} running={running} /> : <DesignPreview convId={activeId} running={running} />}
-    </div>
+    </PreviewLayout>
   );
 
   return (

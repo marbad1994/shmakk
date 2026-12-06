@@ -9,11 +9,18 @@ import { create } from 'zustand';
 
 export type DesignPane = 'preview' | 'captures' | 'compare' | 'history' | 'logo' | 'system' | 'components';
 export type LayoutMode = 'off' | 'snap' | 'free';
+/**
+ * Where the element editor sits while editing the canvas: floating over the
+ * preview, or docked in the same column as the layers, sharing its width and
+ * half of its height.
+ */
+export type EditorPlace = 'float' | 'dock';
 
 const SPLIT_KEY = 'shmakk.designSplit';
 const HIDDEN_KEY = 'shmakk.designChatHidden';
 const PANE_KEY = 'shmakk.designPane';
 const LAYOUT_KEY = 'shmakk.designLayout';
+const EDITOR_PLACE_KEY = 'shmakk.designEditorPlace';
 
 export const SPLIT_MIN = 300;
 export const SPLIT_MAX = 900;
@@ -42,6 +49,16 @@ function persist(key: string, value: string | number | boolean) {
   try { localStorage.setItem(key, String(value)); } catch { /* private mode */ }
 }
 
+// Kept apart from `read` so the fallback is a pure function tests can call.
+function readRaw(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+/** An unknown or missing value means the popup, which is where it started. */
+export function editorPlaceOf(raw: string | null | undefined): EditorPlace {
+  return raw === 'dock' ? 'dock' : 'float';
+}
+
 /** Clamp a wanted chat width against the pane it has to share with the preview. */
 export function clampSplit(w: number, total = 0): number {
   const upper = total > PREVIEW_MIN + SPLIT_MIN ? Math.min(SPLIT_MAX, total - PREVIEW_MIN) : SPLIT_MAX;
@@ -54,6 +71,8 @@ interface DesignState {
   chatDetached: boolean;
   pane: DesignPane;
   layout: LayoutMode;
+  /** Where the element editor sits while the canvas is being edited. */
+  editorPlace: EditorPlace;
   // Version shown in the preview, or null for the working copy. Shared so the
   // history pane can open a step in the studio.
   previewVersion: number | null;
@@ -66,14 +85,16 @@ interface DesignState {
   setChatDetached(detached: boolean): void;
   setPane(pane: DesignPane): void;
   setLayout(mode: LayoutMode): void;
+  setEditorPlace(place: EditorPlace): void;
   setPreviewVersion(version: number | null): void;
   setActiveFile(path: string | null): void;
   // A component waiting to be dropped into the page. The library sets it and
   // switches to the studio, which consumes it once the canvas is ready: the
   // library pane and the canvas are never mounted at the same time, so the
-  // request has to survive the switch.
-  insert: { html: string; nonce: number } | null;
-  requestInsert(html: string): void;
+  // request has to survive the switch. `componentId` is stamped on the root as
+  // data-component so bulk replacement can find every instance later.
+  insert: { html: string; componentId: string | null; nonce: number } | null;
+  requestInsert(html: string, opts?: { componentId?: string | null }): void;
   clearInsert(): void;
 }
 
@@ -83,6 +104,7 @@ export const useDesign = create<DesignState>((set, get) => ({
   chatDetached: false,
   pane: read(PANE_KEY, PANES, 'preview'),
   layout: read(LAYOUT_KEY, LAYOUTS, 'off'),
+  editorPlace: editorPlaceOf(readRaw(EDITOR_PLACE_KEY)),
   previewVersion: null,
   activeFile: null,
   insert: null,
@@ -114,14 +136,19 @@ export const useDesign = create<DesignState>((set, get) => ({
     set({ layout: mode });
     persist(LAYOUT_KEY, mode);
   },
+  setEditorPlace(place) {
+    const next = editorPlaceOf(place);
+    set({ editorPlace: next });
+    persist(EDITOR_PLACE_KEY, next);
+  },
   setPreviewVersion(version) {
     set({ previewVersion: version });
   },
   setActiveFile(path) {
     set({ activeFile: path });
   },
-  requestInsert(html) {
-    set({ insert: { html, nonce: Date.now() } });
+  requestInsert(html, opts) {
+    set({ insert: { html, componentId: opts?.componentId ?? null, nonce: Date.now() } });
   },
   clearInsert() {
     set({ insert: null });

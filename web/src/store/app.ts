@@ -157,6 +157,8 @@ interface AppState {
   setKeyboard(open: boolean): void;
   setShow2plan(open: boolean): void;
   openPlan(id: string | null): void;
+  /** Bump a design's tick so the preview iframe reloads its files. */
+  bumpDesignTick(convId: string): void;
   startSession(opts: { repo: string; branch?: string; newBranch?: string; prompt?: string }): Promise<void>;
 }
 
@@ -692,6 +694,10 @@ export const useApp = create<AppState>((set, get) => {
     setKeyboard(open) { set({ keyboardOpen: open }); },
     setShow2plan(open) { set({ show2planOpen: open }); },
     openPlan(id) { set({ focusPlanId: id }); get().setView('plan'); },
+    bumpDesignTick(convId) {
+      if (!convId) return;
+      set((s) => ({ designTick: { ...s.designTick, [convId]: (s.designTick[convId] || 0) + 1 } }));
+    },
 
     // Clone a GitHub repository on the server and open a conversation on it.
     async startSession(opts) {
