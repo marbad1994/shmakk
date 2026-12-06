@@ -14,6 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const store = require('./store');
+const design = require('./design');
 
 const CATEGORIES = ['navigation', 'hero', 'features', 'content', 'pricing', 'forms', 'cta', 'footer', 'app'];
 const MAX_NAME = 80;
@@ -170,4 +171,113 @@ function remove(id) {
   return true;
 }
 
-module.exports = { CATEGORIES, componentsDir, list, get, save, remove, validate, idFor };
+// ── bulk replacement ──────────────────────────────────────────────────────
+// A component is edited once and every instance across the design folders is
+// updated in place. Instances are found by the data-component stamp the
+// inspector writes on insert, so this is plain string surgery on the saved
+// HTML files (no headless browser, no versions touched).
+
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+
+// data-component="x", data-component='x', or the rare unquoted data-component=x.
+function componentIdOf(attrs) {
+  const quoted = /data-component\s*=\s*(["'])([\s\S]*?)\1/i.exec(attrs);
+  if (quoted) return quoted[2];
+  const bare = /data-component\s*=\s*([^\s"'>]+)/i.exec(attrs);
+  return bare ? bare[1] : null;
+}
+
+// Stamp data-component on the first element of a chunk of markup, so a
+// replacement keeps its identity and can be found by the next bulk replace.
+function stampRoot(markup, id) {
+  const m = /<[a-zA-Z][a-zA-Z0-9-]*(?=[\s/>])/.exec(markup);
+  if (!m) return markup;
+  const attr = ` data-component="${String(id).replace(/"/g, '&quot;')}"`;
+  return markup.slice(0, m.index + m[0].length) + attr + markup.slice(m.index + m[0].length);
+}
+
+// Find the [start, end) spans of every element whose data-component matches.
+// A simple stack walks the tags so nested matches resolve to their own extent;
+// malformed markup that never closes is simply left alone.
+function findSpans(html, targetId) {
+  const spans = [];
+  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
+  const stack = [];
+  let m;
+  while ((m = tagRe.exec(html))) {
+    const full = m[0];
+    const tag = m[1].toLowerCase();
+    const attrs = m[2];
+    if (full[1] === '/') {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tag === tag) {
+          if (stack[i].componentId === targetId) spans.push({ start: stack[i].start, end: m.index + full.length });
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const cid = componentIdOf(attrs);
+    const selfClosing = /\/\s*$/.test(attrs) || VOID_TAGS.has(tag);
+    if (selfClosing) {
+      if (cid === targetId) spans.push({ start: m.index, end: m.index + full.length });
+    } else {
+      stack.push({ tag, start: m.index, componentId: cid });
+    }
+  }
+  return spans;
+}
+
+/**
+ * Replace every instance of `targetComponentId` across all design folders with
+ * `replacementHtml`. The new markup is re-stamped with the same id so the
+ * instances stay linked to the component. Returns a count and the files that
+ * changed; a file is left untouched when writing it would be unsafe.
+ */
+function replaceAll(targetComponentId, replacementHtml) {
+  const target = String(targetComponentId || '').trim();
+  if (!target) {
+    const err = new Error('a component id is required');
+    err.status = 400;
+    throw err;
+  }
+  if (typeof replacementHtml !== 'string' || !replacementHtml.trim()) {
+    const err = new Error('replacement markup is required');
+    err.status = 400;
+    throw err;
+  }
+  if (/<script[\s>]/i.test(replacementHtml)) {
+    const err = new Error('Scripts are not allowed in a component');
+    err.status = 400;
+    throw err;
+  }
+  const stamped = stampRoot(replacementHtml.trim(), target);
+
+  const files = [];
+  let replaced = 0;
+  const root = design.designsRoot();
+  let dirs = [];
+  try { dirs = fs.readdirSync(root, { withFileTypes: true }); } catch { dirs = []; }
+  for (const entry of dirs) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const dir = path.join(root, entry.name);
+    for (const file of design.listFiles(dir)) {
+      if (!file.previewable) continue;
+      const abs = path.join(dir, file.path);
+      let html;
+      try { html = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+      const spans = findSpans(html, target);
+      if (!spans.length) continue;
+      let out = html;
+      // From the end backwards, so earlier spans keep their indices.
+      for (let i = spans.length - 1; i >= 0; i--) out = out.slice(0, spans[i].start) + stamped + out.slice(spans[i].end);
+      if (!design.writeFile(dir, file.path, out)) continue;
+      replaced += spans.length;
+      files.push(file.path);
+    }
+  }
+  return { ok: true, replaced, files };
+}
+
+module.exports = { CATEGORIES, componentsDir, list, get, save, remove, replaceAll, validate, idFor };

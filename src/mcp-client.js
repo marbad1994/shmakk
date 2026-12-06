@@ -1,11 +1,13 @@
 // MCP (Model Context Protocol) client for connecting to external tool servers.
-// Implements JSON-RPC 2.0 over stdio transport.
+// Implements JSON-RPC 2.0 over two transports:
+//   * stdio — spawn a local command and speak JSON-RPC on stdin/stdout
+//   * http  — Streamable HTTP against a remote endpoint (optional bearer auth)
 //
 // Configuration lives in:
 //   ~/.config/shmakk/mcp.json   (global)
 //   .shmakk/mcp.json            (workspace, overrides global)
 //
-// Format:
+// Format (stdio):
 //   {
 //     "mcpServers": {
 //       "browser": {
@@ -20,6 +22,22 @@
 //       }
 //     }
 //   }
+//
+// Format (http):
+//   {
+//     "mcpServers": {
+//       "remote": {
+//         "url": "https://mcp.example.com/mcp",
+//         "headers": { "Authorization": "Bearer ${MCP_TOKEN}" },
+//         "safety": "uncertain",
+//         "timeout": 30000,
+//         "disabled": false
+//       }
+//     }
+//   }
+//
+// `bearerToken` is a shortcut that turns into `Authorization: Bearer <token>`
+// and is overridden by an explicit Authorization header.
 
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -47,9 +65,13 @@ function interpolateEnv(obj) {
 class MCPServer {
   constructor(name, config) {
     this.name = name;
+    this.transport = config.url ? 'http' : 'stdio';
+    this.url = config.url || null;
     this.command = config.command;
     this.args = config.args || [];
     this.serverEnv = interpolateEnv(config.env);
+    this.headers = this._buildHeaders(config);
+    this.sessionId = null;
     this.safety = config.safety || 'uncertain';
     this.safeTools = new Set(config.safeTools || []);
     this.unsafeTools = new Set(config.unsafeTools || []);
@@ -63,7 +85,25 @@ class MCPServer {
     this.running = false;
   }
 
+  _buildHeaders(config) {
+    const headers = interpolateEnv(config.headers);
+    // `bearerToken` is a shortcut for an Authorization: Bearer header. An
+    // explicit Authorization header wins when both are present.
+    if (config.bearerToken != null) {
+      const token = interpolateEnv({ token: config.bearerToken }).token;
+      if (token && !headers.Authorization && !headers.authorization) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    }
+    return headers;
+  }
+
   async start() {
+    if (this.transport === 'http') return this._startHttp();
+    return this._startStdio();
+  }
+
+  async _startStdio() {
     const env = { ...process.env, ...this.serverEnv };
 
     this.child = spawn(this.command, this.args, {
@@ -102,6 +142,17 @@ class MCPServer {
       startError,
     ]);
 
+    await this._finishStart(initResult);
+  }
+
+  async _startHttp() {
+    // No long-lived process: every request is an HTTP POST. A failed handshake
+    // rejects so the manager records the server as failed.
+    const initResult = await this._initialize();
+    await this._finishStart(initResult);
+  }
+
+  async _finishStart(initResult) {
     this.serverInfo = initResult?.serverInfo || null;
     this.running = true;
 
@@ -155,6 +206,7 @@ class MCPServer {
   }
 
   _send(method, params = {}, timeout) {
+    if (this.transport === 'http') return this._sendHttp(method, params, timeout);
     return new Promise((resolve, reject) => {
       if (!this.child || !this.child.stdin.writable) {
         return reject(new Error(`MCP server ${this.name} not running`));
@@ -171,7 +223,87 @@ class MCPServer {
     });
   }
 
+  async _sendHttp(method, params = {}, timeout) {
+    const id = this.nextId++;
+    const msg = { jsonrpc: '2.0', id, method, params };
+    const tm = timeout || this.timeoutMs;
+    try {
+      const payload = await this._httpPost(msg, tm);
+      // A JSON response is the message itself; an SSE response is an array of
+      // parsed `message` events. Match ours by id.
+      const message = Array.isArray(payload)
+        ? payload.find((m) => m && m.id === id)
+        : payload;
+      if (!message) throw new Error(`empty response from MCP server ${this.name}`);
+      if (message.error) throw new Error(message.error.message || JSON.stringify(message.error));
+      return message.result;
+    } catch (e) {
+      if (e && e.name === 'AbortError') {
+        throw new Error(`MCP timeout: ${this.name}/${method} (${tm}ms)`);
+      }
+      throw e;
+    }
+  }
+
+  async _httpPost(message, timeout) {
+    const controller = new AbortController();
+    const tm = timeout || this.timeoutMs;
+    const timer = setTimeout(() => controller.abort(), tm);
+    const headers = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/event-stream',
+      ...this.headers,
+    };
+    if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
+    try {
+      const res = await fetch(this.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(message),
+        signal: controller.signal,
+      });
+      const sid = res.headers.get('mcp-session-id');
+      if (sid) this.sessionId = sid;
+      if (res.status === 202) return null; // notification accepted, no body
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+      }
+      const contentType = res.headers.get('content-type') || '';
+      const text = await res.text();
+      if (contentType.includes('text/event-stream')) return this._parseSse(text);
+      if (!text.trim()) return null;
+      return JSON.parse(text);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  _parseSse(text) {
+    const messages = [];
+    for (const raw of text.split(/\r?\n\r?\n/)) {
+      if (!raw.trim()) continue;
+      let eventName = 'message';
+      const dataLines = [];
+      for (const line of raw.split(/\r?\n/)) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+      }
+      if (!dataLines.length || eventName !== 'message') continue;
+      try {
+        const parsed = JSON.parse(dataLines.join('\n'));
+        if (parsed && typeof parsed === 'object') messages.push(parsed);
+      } catch {}
+    }
+    return messages;
+  }
+
   _notify(method, params = {}) {
+    if (this.transport === 'http') {
+      const msg = { jsonrpc: '2.0', method, params };
+      this._httpPost(msg).catch(() => {});
+      return;
+    }
     if (!this.child || !this.child.stdin.writable) return;
     const msg = { jsonrpc: '2.0', method, params };
     this.child.stdin.write(JSON.stringify(msg) + '\n');
@@ -239,6 +371,8 @@ class MCPServer {
         msg.includes('ECONNREFUSED') ||
         msg.includes('ECONNRESET') ||
         msg.includes('EPIPE') ||
+        msg.includes('fetch failed') ||
+        /HTTP 5\d\d/.test(msg) ||
         msg.includes('server stopping') ||
         msg.includes('server error') ||
         msg.includes('server exited') ||
@@ -274,7 +408,10 @@ class MCPServer {
       tools: this.tools.map((t) => t.name),
       toolCount: this.tools.length,
       serverInfo: this.serverInfo,
-      command: `${this.command} ${this.args.join(' ')}`,
+      transport: this.transport,
+      command: this.transport === 'http'
+        ? this.url
+        : `${this.command} ${this.args.join(' ')}`,
     };
   }
 }
@@ -312,7 +449,7 @@ class MCPManager {
 
     for (const [name, cfg] of Object.entries(configs)) {
       if (cfg.disabled) continue;
-      if (!cfg.command) continue;
+      if (!cfg.command && !cfg.url) continue;
       this.servers.set(name, new MCPServer(name, cfg));
     }
 

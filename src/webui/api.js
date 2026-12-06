@@ -965,7 +965,7 @@ function createApi(app) {
       servers: Object.entries(merged).map(([name, cfg]) => ({
         name,
         source: w?.mcpServers?.[name] ? 'workspace' : 'global',
-        command: `${cfg.command || ''} ${(cfg.args || []).join(' ')}`.trim(),
+        command: cfg.url ? cfg.url : `${cfg.command || ''} ${(cfg.args || []).join(' ')}`.trim(),
         disabled: !!cfg.disabled,
         safety: cfg.safety || null,
         safeTools: cfg.safeTools || [],
@@ -1688,6 +1688,14 @@ function createApi(app) {
   add('DELETE', '/api/components/:id', ({ params }) => {
     if (!componentLib.remove(params.id)) throw new HttpError(404, 'component not found');
     return { ok: true };
+  });
+  // Edit a component once and bring every instance in every design up to date.
+  add('POST', '/api/components/replace', ({ body }) => {
+    try {
+      return componentLib.replaceAll(body && body.targetComponentId, body && body.replacementHtml);
+    } catch (e) {
+      throw new HttpError(e.status || 400, e.message);
+    }
   });
 
   add('GET', '/api/design/:id/tokens', ({ params, query }) => {

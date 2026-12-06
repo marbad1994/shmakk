@@ -560,6 +560,88 @@ const test = (name, fn) => tests.push({ name, fn });
     assert.strictEqual(server.classifyTool('delete'), 'unsafe');
     assert.strictEqual(server.classifyTool('other'), 'safe'); // server default
   });
+
+  test('mcp: http headers — bearerToken expands and explicit Authorization wins', () => {
+    const { MCPServer } = require('../src/mcp-client');
+    const a = new MCPServer('a', { url: 'http://x', bearerToken: 'tok' });
+    assert.strictEqual(a.headers.Authorization, 'Bearer tok');
+    const b = new MCPServer('b', { url: 'http://x', bearerToken: 'tok', headers: { Authorization: 'Bearer explicit' } });
+    assert.strictEqual(b.headers.Authorization, 'Bearer explicit');
+  });
+
+  test('mcp: http parses SSE responses and skips non-message events', () => {
+    const { MCPServer } = require('../src/mcp-client');
+    const s = new MCPServer('s', { url: 'http://x' });
+    const sse = [
+      'event: message',
+      'data: {"jsonrpc":"2.0","id":1,"result":{"ok":true}}',
+      '',
+      'event: progress',
+      'data: {"jsonrpc":"2.0","method":"notifications/progress"}',
+      '',
+      'event: message',
+      'data: {"jsonrpc":"2.0","id":2,"result":{"ok":false}}',
+      '',
+    ].join('\n');
+    const msgs = s._parseSse(sse);
+    assert.strictEqual(msgs.length, 2);
+    assert.strictEqual(msgs[0].id, 1);
+    assert.strictEqual(msgs[1].id, 2);
+  });
+
+  test('mcp: http server connects, lists tools, and calls with bearer token', async () => {
+    const { MCPServer } = require('../src/mcp-client');
+    const http = require('http');
+    let sawAuth = null;
+    let sawSession = null;
+
+    const server = http.createServer((req, res) => {
+      if (req.headers.authorization) sawAuth = req.headers.authorization;
+      if (req.headers['mcp-session-id']) sawSession = req.headers['mcp-session-id'];
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        let response;
+        if (msg.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'abc123' });
+          response = { jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'test', version: '1.0.0' } } };
+        } else if (msg.method === 'tools/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          response = { jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'ping', description: 'Ping', inputSchema: { type: 'object', properties: {} } }] } };
+        } else if (msg.method === 'tools/call') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          response = { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'pong' }] } };
+        } else {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        res.end(JSON.stringify(response));
+      });
+    });
+
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+
+    const srv = new MCPServer('remote', {
+      url: `http://127.0.0.1:${port}/mcp`,
+      bearerToken: 'secret-token',
+    });
+    try {
+      await srv.start();
+      assert.strictEqual(srv.tools.length, 1);
+      assert.strictEqual(srv.tools[0].name, 'ping');
+      assert.strictEqual(sawAuth, 'Bearer secret-token');
+      assert.strictEqual(srv.sessionId, 'abc123');
+      assert.ok(sawSession, 'subsequent requests carried the session id');
+      const result = await srv.callTool('ping', {});
+      assert.strictEqual(result.content, 'pong');
+    } finally {
+      srv.stop();
+      await new Promise((r) => server.close(r));
+    }
+  });
 }
 
 // ── browser tool ──────────────────────────────────────────────────────────────

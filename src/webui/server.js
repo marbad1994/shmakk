@@ -27,6 +27,7 @@ const { createAutomations } = require('./automations');
 const { createMakkros } = require('./makkros');
 const design = require('./design');
 const studio = require('./design-studio');
+const { createDesignCrawl } = require('./routes/design-crawl');
 const { injectInspector } = require('./inspector');
 const { createPreviewServer } = require('./preview');
 const endpoints = require('../endpoints');
@@ -329,6 +330,10 @@ async function startWebServer(opts = {}) {
     res.end(buf);
   };
 
+  // Streaming routes (SSE, composed images) answer before the generic API
+  // dispatch: a handler that returns an object cannot keep a response open.
+  const designCrawl = createDesignCrawl({ app, HttpError, readBody, send, log });
+
   const serveFile = (res, file) => {
     fs.readFile(file, (err, data) => {
       if (err) return send(res, 404, 'not found');
@@ -444,6 +449,10 @@ async function startWebServer(opts = {}) {
     // ── API ──
     if (pathname.startsWith('/api/')) {
       if (!originOk(req)) return send(res, 403, { error: 'cross-origin request refused' });
+
+      // Crawl a site into a design, streaming one screen per capture, and hand
+      // the whole design back as a single contact sheet.
+      if (await designCrawl.handle(req, res, url, pathname)) return;
 
       // Node proxy: forward /api/node/:node/<rest> to another shmakk node,
       // authenticated with that node's token. The browser stays single-origin.

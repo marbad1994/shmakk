@@ -221,6 +221,25 @@ const INSPECTOR_JS = `(function () {
     return dt + clone.outerHTML;
   }
 
+  // The selected element alone, clean enough to save as a reusable component:
+  // no ref (a ref would collide when the component is dropped in again), no
+  // component id (it gets re-stamped on insert) and no editor chrome.
+  function serializeOne() {
+    if (!SELECTED || SELECTED === document.body || SELECTED === document.documentElement) return '';
+    var clone = SELECTED.cloneNode(true);
+    var strip = clone.querySelectorAll('[data-shmakk-id],[data-component],[data-shmakk-inspector],[data-shmakk-guide],[data-shmakk-dragging]');
+    for (var i = 0; i < strip.length; i++) {
+      strip[i].removeAttribute('data-shmakk-id');
+      strip[i].removeAttribute('data-component');
+      strip[i].removeAttribute('data-shmakk-inspector');
+      strip[i].removeAttribute('data-shmakk-guide');
+      strip[i].removeAttribute('data-shmakk-dragging');
+    }
+    clone.removeAttribute('data-shmakk-id');
+    clone.removeAttribute('data-component');
+    return clone.outerHTML;
+  }
+
   // Keyboard nudges arrive in bursts; one save after the burst is enough.
   var pushTimer = null;
   function pushSoon() {
@@ -258,6 +277,19 @@ const INSPECTOR_JS = `(function () {
     return !!el.isContentEditable;
   }
 
+  // Taking an element away is the same road the element editor's bin takes:
+  // the node leaves the page, nothing stays selected, and the saved markup goes
+  // back so the app can push an undo step.
+  function removeSelected() {
+    if (!SELECTED) return false;
+    if (SELECTED === document.body || SELECTED === document.documentElement) return false;
+    var gone = SELECTED;
+    if (gone.parentNode) gone.parentNode.removeChild(gone);
+    select(null);
+    post({ type: 'removed', ok: true, html: serialize() });
+    return true;
+  }
+
   function onKey(e) {
     if (!ACTIVE) return;
     if (e.key === 'Escape') { select(null); return; }
@@ -271,6 +303,11 @@ const INSPECTOR_JS = `(function () {
       e.preventDefault();
       post({ type: named === 'y' || e.shiftKey ? 'redo' : 'undo' });
       return;
+    }
+    // Backspace and Delete take the selected element off the page. Fields keep
+    // their own keys, so typing in the page never deletes a component.
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !mod && !e.altKey && !typing(e.target)) {
+      if (removeSelected()) { e.preventDefault(); return; }
     }
     if (LAYOUT !== 'free' || !SELECTED) return;
     var map = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -667,6 +704,9 @@ const INSPECTOR_JS = `(function () {
       var scripts = tpl.content.querySelectorAll('script');
       for (var si = 0; si < scripts.length; si++) if (scripts[si].parentNode) scripts[si].parentNode.removeChild(scripts[si]);
       if (!tpl.content.firstElementChild) { post({ type: 'inserted', ok: false, error: 'nothing to insert' }); return; }
+      // Stamp the component id on the root so bulk replacement can find every
+      // instance of this component later, whatever file it lands in.
+      if (msg.componentId) tpl.content.firstElementChild.setAttribute('data-component', String(msg.componentId));
       var host = SELECTED && SELECTED !== document.documentElement && SELECTED !== document.body ? SELECTED : null;
       var inside = false;
       if (host) {
@@ -690,6 +730,14 @@ const INSPECTOR_JS = `(function () {
         if (first.scrollIntoView) first.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }
       post({ type: 'inserted', ok: true, ref: first ? uid(first) : null, html: serialize() });
+      return;
+    }
+    if (msg.type === 'save-selection') {
+      // The selected element alone, clean enough to save as a reusable
+      // component. The parent posts it to /api/components.
+      var clean = serializeOne();
+      if (!clean) { post({ type: 'save-selection-result', ok: false, error: 'nothing selected to save' }); return; }
+      post({ type: 'save-selection-result', ok: true, ref: uid(SELECTED), markup: clean });
       return;
     }
     if (msg.type === 'tree') { post({ type: 'tree', nodes: tree() }); return; }
