@@ -1,0 +1,269 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check, LayoutTemplate, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { api } from '@/lib/api';
+import { designPath, isConvId } from '@/lib/designApi';
+import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
+import { useTheme } from '../../../../src/design-system/theme-provider';
+import type { TemplateColors, TemplateDefinition, TemplateMode } from '../../../../src/templates/_registry';
+import { StartDesign } from './StartDesign';
+
+/**
+ * Templates: the ten looks a design can wear, reachable from the design rail.
+ *
+ * Choosing one does two things, because a design has two halves that have to
+ * agree:
+ *
+ *   1. It selects the template in the ThemeProvider, which writes that
+ *      template's `--ds-*` variables onto the document. Every atom reads those
+ *      variables, so the atom palette, the canvas and the saved component
+ *      previews restyle the moment the card is clicked.
+ *   2. It writes the same palette and shape into this conversation's design
+ *      system (PUT /tokens), so the Design system pane shows what the design is
+ *      actually wearing and the agent has the values to build against.
+ *
+ * It deliberately does not call /tokens/update: that asks the agent to rewrite
+ * the pages, which is a separate, slower decision the person makes in the
+ * Design system pane with "Update design".
+ */
+
+/** Token colour name per palette key. Mirrors COLOR_TOKEN_MAP in the registry. */
+const COLOR_TOKENS: Record<keyof TemplateColors, string> = {
+  surface: 'surface',
+  surfaceRaised: 'surface-raised',
+  surfaceMuted: 'surface-muted',
+  surfaceSunken: 'surface-sunken',
+  surfaceInverse: 'surface-inverse',
+  text: 'text',
+  textMuted: 'text-muted',
+  textFaint: 'text-faint',
+  textInverse: 'text-inverse',
+  border: 'border',
+  borderStrong: 'border-strong',
+  accent: 'accent',
+  accentHover: 'accent-hover',
+  accentSoft: 'accent-soft',
+  accentInk: 'accent-ink',
+};
+
+// The slice of the design token document a template can speak to. The types
+// mirror TokenColor/TokenRadius/TokenShadow in DesignSystem.tsx; the pane only
+// rewrites those, and passes type and space through untouched.
+interface TokenColor { name: string; role: string; light: string; dark: string }
+interface TokenRadius { name: string; value: number }
+interface TokenShadow { name: string; value: string }
+interface Tokens {
+  name: string;
+  updatedAt: number;
+  colors: TokenColor[];
+  fonts: { display: string; sans: string; mono: string };
+  type: unknown[];
+  space: number[];
+  radius: TokenRadius[];
+  shadows: TokenShadow[];
+}
+
+const EMPTY: Tokens = {
+  name: '',
+  updatedAt: 0,
+  colors: [],
+  fonts: { display: '', sans: '', mono: '' },
+  type: [],
+  space: [],
+  radius: [],
+  shadows: [],
+};
+
+/** Fold a template into a token document, leaving type and space alone. */
+export function tokensFromTemplate(template: TemplateDefinition, current: Tokens | null): Tokens {
+  const base = current ?? EMPTY;
+  const palette = template.palette;
+
+  const colors: TokenColor[] = palette
+    ? (Object.keys(COLOR_TOKENS) as (keyof TemplateColors)[]).map((key) => ({
+        name: COLOR_TOKENS[key],
+        role: COLOR_TOKENS[key],
+        light: palette.light[key],
+        dark: palette.dark[key],
+      }))
+    : base.colors;
+
+  const entries = Object.entries(template.tokens).filter(([, value]) => typeof value === 'string' && value.trim());
+
+  const radius: TokenRadius[] = entries
+    .filter(([name]) => name.startsWith('radius-'))
+    .map(([name, value]) => ({ name: name.slice('radius-'.length), value: Number.parseFloat(String(value)) || 0 }));
+
+  const shadows: TokenShadow[] = entries
+    .filter(([name]) => name.startsWith('shadow-'))
+    .map(([name, value]) => ({ name: name.slice('shadow-'.length), value: String(value) }));
+
+  const stack = template.tokens['font-sans'];
+
+  return {
+    ...base,
+    name: template.name,
+    updatedAt: Date.now(),
+    colors: colors.length ? colors : base.colors,
+    fonts: stack ? { ...base.fonts, display: stack, sans: stack } : base.fonts,
+    radius: radius.length ? radius : base.radius,
+    shadows: shadows.length ? shadows : base.shadows,
+  };
+}
+
+/** The colours a card draws its own preview with, fallen back to the base look. */
+function swatches(template: TemplateDefinition, mode: TemplateMode) {
+  const palette = template.palette?.[mode];
+  return {
+    paper: palette?.surface ?? 'var(--surface)',
+    raised: palette?.surfaceRaised ?? 'var(--raised)',
+    ink: palette?.text ?? 'var(--fg)',
+    muted: palette?.textMuted ?? 'var(--dim)',
+    accent: palette?.accent ?? 'var(--accent)',
+    accentInk: palette?.accentInk ?? 'var(--panel)',
+  };
+}
+
+function Card({ template, active, mode, busy, onApply }: {
+  template: TemplateDefinition;
+  active: boolean;
+  mode: TemplateMode;
+  busy: boolean;
+  onApply(): void;
+}) {
+  const c = swatches(template, mode);
+  return (
+    <button
+      type="button"
+      onClick={onApply}
+      disabled={busy}
+      aria-pressed={active}
+      className={cn(
+        'group relative flex flex-col gap-2 rounded-xl border p-2.5 text-left transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
+        active ? 'border-accent bg-accent/10' : 'border-line bg-panel hover:border-accent/50 hover:bg-hover',
+        busy && 'opacity-60',
+      )}
+    >
+      {/* The card is drawn with the template's own colours, so the tiles cannot
+          advertise a palette the template would not actually apply. */}
+      <div
+        className="relative h-24 w-full overflow-hidden rounded-lg border"
+        style={{ background: c.paper, borderColor: c.muted + '33' }}
+      >
+        <div className="absolute inset-x-2 top-2 rounded-md" style={{ background: c.raised, height: 10 }} />
+        <div className="absolute inset-x-2 top-5" style={{ background: c.ink, height: 6, width: '55%', borderRadius: 3 }} />
+        <div className="absolute inset-x-2 top-9" style={{ background: c.muted, height: 4, width: '72%', borderRadius: 2 }} />
+        <div className="absolute inset-x-2 top-11" style={{ background: c.muted, height: 4, width: '64%', borderRadius: 2 }} />
+        <div
+          className="absolute bottom-2 left-2 grid h-6 place-items-center rounded-md px-2 text-[10px] font-semibold"
+          style={{ background: c.accent, color: c.accentInk }}
+        >
+          Action
+        </div>
+        <div className="absolute bottom-2 right-2 grid h-6 place-items-center rounded-md border px-2 text-[10px]" style={{ borderColor: c.muted + '55', color: c.ink }}>
+          Secondary
+        </div>
+      </div>
+
+      <div className="flex items-start gap-1.5">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[12.5px] font-semibold text-fg">{template.name}</p>
+          <p className="truncate text-[11px] text-dim">{template.tagline}</p>
+        </div>
+        {active ? (
+          <Tip label="This is the template the design is wearing">
+            <span className="grid size-5 shrink-0 place-items-center rounded-full bg-accent text-panel">
+              <Check className="size-3" />
+            </span>
+          </Tip>
+        ) : null}
+      </div>
+
+      <p className="line-clamp-2 text-[11px] leading-snug text-faint">{template.description}</p>
+
+      <div className="mt-auto flex items-center gap-1">
+        {[c.paper, c.raised, c.ink, c.muted, c.accent].map((colour, i) => (
+          <span key={i} className="size-3 rounded-full border border-line" style={{ background: colour }} />
+        ))}
+        <span className="ml-auto text-[10.5px] uppercase tracking-wider text-faint">{template.category}</span>
+      </div>
+    </button>
+  );
+}
+
+export function TemplatesPane({ convId }: { convId: string | null }) {
+  const qc = useQueryClient();
+  const { templates, templateId, setTemplate, reset, mode } = useTheme();
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['design-tokens', convId],
+    queryFn: () => api.get<{ tokens: Tokens; css?: string }>(designPath(convId, '/tokens?infer=1')),
+    enabled: isConvId(convId),
+    staleTime: 30_000,
+  });
+
+  const apply = useMutation({
+    mutationFn: async (template: TemplateDefinition) => {
+      const tokens = tokensFromTemplate(template, data?.tokens ?? null);
+      await api.put(designPath(convId, '/tokens'), { tokens });
+      return template;
+    },
+    onMutate: (template) => {
+      // Select first: the atoms restyle even if the save fails, and the error
+      // then says the design system is what did not move.
+      setTemplate(template.id);
+    },
+    onSuccess: (template) => {
+      toast.success(`${template.name} applied to the design`);
+      void qc.invalidateQueries({ queryKey: ['design-tokens', convId] });
+    },
+    onError: (e: Error) => toast.error(`The template is on screen, but the design system did not save: ${e.message}`),
+  });
+
+  const ordered = templates;
+
+  if (!isConvId(convId)) return <StartDesign what="Templates" />;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-sunken">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5">
+        <LayoutTemplate className="size-4 text-dim" />
+        <h1 className="m-0 min-w-0 flex-1 truncate text-[13px] font-semibold text-fg">Templates</h1>
+        {isLoading ? <Loader2 className="size-3.5 animate-spin text-dim" /> : null}
+        {apply.isPending ? <span className="text-[11.5px] text-dim">Applying</span> : null}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-4">
+        <p className="mb-4 max-w-[70ch] text-[12px] leading-relaxed text-dim">
+          Pick a look. It sets the colours, typeface, corner shape and elevation for this design, and the atoms
+          follow: same markup, new skin. The Design system pane keeps the numbers, and "Update design" there asks
+          the agent to rebuild the pages against them.
+        </p>
+
+        <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
+          {ordered.map((template) => (
+            <Card
+              key={template.id}
+              template={template}
+              active={template.id === templateId}
+              mode={mode}
+              busy={apply.isPending}
+              onApply={() => apply.mutate(template)}
+            />
+          ))}
+        </div>
+
+        <div className="mt-6 flex items-center gap-2">
+          <Tip label="Back to the base look in src/design-system/tokens.css">
+            <Button variant="ghost" size="sm" onClick={() => reset()} disabled={apply.isPending}>
+              Reset to the base look
+            </Button>
+          </Tip>
+        </div>
+      </div>
+    </div>
+  );
+}

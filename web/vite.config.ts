@@ -12,7 +12,17 @@ const auth = token ? { authorization: `Bearer ${token}` } : undefined;
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
+  resolve: {
+    alias: {
+      '@': path.resolve(import.meta.dirname, 'src'),
+      // The design system lives in ../src and imports react itself (the theme
+      // provider). From there Node walks up to the repo root and finds no
+      // react, so point it at this app's copy. String aliases match as a
+      // prefix, which also covers react/jsx-runtime and react-dom/client.
+      react: path.resolve(import.meta.dirname, 'node_modules/react'),
+      'react-dom': path.resolve(import.meta.dirname, 'node_modules/react-dom'),
+    },
+  },
   build: {
     outDir: path.resolve(import.meta.dirname, '../src/webui/public'),
     emptyOutDir: true,

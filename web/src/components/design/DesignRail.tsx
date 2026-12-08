@@ -1,4 +1,4 @@
-import { Blocks, Frame, GitCompareArrows, Globe, History, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
+import { Blocks, Frame, GitCompareArrows, Globe, History, LayoutTemplate, Package, Palette, PanelLeftOpen, Shapes } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useApp } from '@/store/app';
 import { useDesign, type DesignPane } from '@/store/design';
@@ -67,6 +67,11 @@ export function DesignRail() {
       <Tip label="Design system">
         <button type="button" aria-label="Design system" aria-pressed={view === 'chat' && pane === 'system'} onClick={() => open('system')} className={cn(item, view === 'chat' && pane === 'system' && on)}>
           <Palette />
+        </button>
+      </Tip>
+      <Tip label="Templates">
+        <button type="button" aria-label="Templates" aria-pressed={view === 'chat' && pane === 'templates'} onClick={() => open('templates')} className={cn(item, view === 'chat' && pane === 'templates' && on)}>
+          <LayoutTemplate />
         </button>
       </Tip>
       <Tip label="Artefacts">

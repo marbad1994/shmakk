@@ -8,6 +8,9 @@ import { useDesign } from '@/store/design';
 import { Input } from '@/components/ui/input';
 import { saveComponent, type SavedComponent } from '@/api/componentApi';
 import { resolveComponentTheme } from '../../../../src/lib/component-theme/theme-resolver';
+import { themeVariables } from '../../../../src/templates/_registry';
+import { useTheme } from '../../../../src/design-system/theme-provider';
+import tokenSheet from '../../../../src/design-system/tokens.css?raw';
 import { ATOMS, ATOM_GROUPS, type Atom } from './atoms';
 import { useColorMode } from './ComponentCard';
 import { ComponentDetailModal } from './ComponentDetailModal';
@@ -23,13 +26,14 @@ const ATOM_MIME = 'application/x-shmakk-atom';
  * and light atoms (white boxes, dashed guides) read against it instead of
  * disappearing into a white-on-white wash.
  */
-function AtomPreview({ markup }: { markup: string }) {
+function AtomPreview({ markup, css }: { markup: string; css: string }) {
   const doc = useMemo(
     () =>
       `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">` +
+      `<style>${css}</style>` +
       `<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}body{padding:10px;box-sizing:border-box;` +
       `zoom:.5}</style></head><body>${markup}</body></html>`,
-    [markup],
+    [markup, css],
   );
   return (
     <iframe
@@ -72,6 +76,16 @@ export function AtomPalette({ convId }: { convId: string | null }) {
   const mode = useColorMode();
   const theme = useMemo(() => resolveComponentTheme(tokenData?.tokens, { mode }), [tokenData, mode]);
   const tokensCss = tokenData?.css ?? '';
+
+  // The tile iframe is a separate document, so the page's variables do not reach
+  // it. Hand it the token sheet plus the active template's overrides, otherwise
+  // every atom renders with unresolved var(--ds-…) and looks unstyled.
+  const { templateId } = useTheme();
+  const previewCss = useMemo(() => {
+    const vars = themeVariables(templateId, mode);
+    const body = Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';');
+    return `${tokenSheet}\n:root{${body}}`;
+  }, [tokenSheet, templateId, mode]);
 
   const needle = q.trim().toLowerCase();
 
@@ -173,7 +187,7 @@ export function AtomPalette({ convId }: { convId: string | null }) {
                       className="group flex w-full flex-col gap-1 rounded-lg border border-line bg-panel p-1.5 text-left transition-colors hover:border-accent/50 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                     >
                       <div className="relative h-16 w-full overflow-hidden rounded-md border border-line/70 bg-[#eef1f4]">
-                        <AtomPreview markup={atom.markup} />
+                        <AtomPreview markup={atom.markup} css={previewCss} />
                         <span className="pointer-events-none absolute right-1 top-1 grid size-4 place-items-center rounded bg-panel/90 text-dim opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
                           <Plus className="size-3" />
                         </span>

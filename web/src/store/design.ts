@@ -7,7 +7,7 @@ import { create } from 'zustand';
 // divider, the design rail (the thin sidebar that replaces the normal one) and
 // the preview toolbar. Everything is remembered per browser.
 
-export type DesignPane = 'preview' | 'captures' | 'compare' | 'history' | 'logo' | 'system' | 'components';
+export type DesignPane = 'preview' | 'captures' | 'compare' | 'history' | 'logo' | 'system' | 'components' | 'templates';
 export type LayoutMode = 'off' | 'snap' | 'free';
 /**
  * Where the element editor sits while editing the canvas: floating over the
@@ -28,7 +28,7 @@ export const SPLIT_DEFAULT = 460;
 // The preview never gets narrower than this, however far the divider moves.
 const PREVIEW_MIN = 320;
 
-const PANES: DesignPane[] = ['preview', 'captures', 'compare', 'history', 'logo', 'system', 'components'];
+const PANES: DesignPane[] = ['preview', 'captures', 'compare', 'history', 'logo', 'system', 'components', 'templates'];
 const LAYOUTS: LayoutMode[] = ['off', 'snap', 'free'];
 
 function read<T>(key: string, allowed: T[], fallback: T): T {

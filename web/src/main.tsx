@@ -5,6 +5,7 @@ import { queryClient } from '@/lib/query';
 import { Toaster } from 'sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useApp } from '@/store/app';
+import { ThemeProvider } from '../../src/design-system/theme-provider';
 import { App } from './App';
 import './index.css';
 
@@ -17,7 +18,11 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={350} skipDelayDuration={200}>
-        <App />
+        {/* Owns the --ds-* variables a design's atoms read. Mounted app wide so
+            every design pane, atom tile and preview sees the same template. */}
+        <ThemeProvider>
+          <App />
+        </ThemeProvider>
         <Toaster
           position="bottom-right"
           offset={{ bottom: 40, right: 16 }}
