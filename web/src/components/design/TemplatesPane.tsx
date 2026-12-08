@@ -2,12 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, LayoutTemplate, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { designPath, isConvId } from '@/lib/designApi';
+import { designPagesPath, designPath, isConvId } from '@/lib/designApi';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { useTheme } from '../../../../src/design-system/theme-provider';
 import type { TemplateColors, TemplateDefinition, TemplateMode } from '../../../../src/templates/_registry';
+import { pageFiles, pagesFor } from '../../../../src/templates/library';
 import { StartDesign } from './StartDesign';
 
 /**
@@ -190,6 +191,14 @@ function Card({ template, active, mode, busy, onApply }: {
         ))}
         <span className="ml-auto text-[10.5px] uppercase tracking-wider text-faint">{template.category}</span>
       </div>
+
+      {/* What the card would actually put in the folder, so "apply" holds no
+          surprise about the pages it replaces. */}
+      <p className="text-[10.5px] text-faint">
+        {pagesFor(template.id)
+          .map((page) => page.kind)
+          .join(' · ')}
+      </p>
     </button>
   );
 }
@@ -205,23 +214,47 @@ export function TemplatesPane({ convId }: { convId: string | null }) {
     staleTime: 30_000,
   });
 
+  // Used only to know whether applying a template would replace real pages, so
+  // the pane can ask first. A failure here just means no prompt.
+  const { data: existing } = useQuery({
+    queryKey: ['design-pages', convId],
+    queryFn: () => api.get<{ pages: { file: string }[] }>(designPagesPath(convId)),
+    enabled: isConvId(convId),
+    staleTime: 30_000,
+    retry: false,
+  });
+
   const apply = useMutation({
     mutationFn: async (template: TemplateDefinition) => {
+      // Both halves, in this order: the design system first, so the pages that
+      // arrive second already have the variables they read.
       const tokens = tokensFromTemplate(template, data?.tokens ?? null);
       await api.put(designPath(convId, '/tokens'), { tokens });
-      return template;
+      const pages = pageFiles(template.id);
+      await api.post(designPagesPath(convId), { pages });
+      return { template, pages: pages.map((p) => p.path) };
     },
     onMutate: (template) => {
       // Select first: the atoms restyle even if the save fails, and the error
       // then says the design system is what did not move.
       setTemplate(template.id);
     },
-    onSuccess: (template) => {
-      toast.success(`${template.name} applied to the design`);
-      void qc.invalidateQueries({ queryKey: ['design-tokens', convId] });
+    onSuccess: ({ template, pages }) => {
+      toast.success(`${template.name} applied: design system and ${pages.length} page${pages.length === 1 ? '' : 's'}`);
+      for (const key of ['design-tokens', 'design', 'design-file', 'design-files', 'design-pages']) {
+        void qc.invalidateQueries({ queryKey: [key, convId] });
+      }
     },
-    onError: (e: Error) => toast.error(`The template is on screen, but the design system did not save: ${e.message}`),
+    onError: (e: Error) => toast.error(`The template is on screen, but the design did not save: ${e.message}`),
   });
+
+  const onPick = (template: TemplateDefinition) => {
+    const count = existing?.pages.length ?? 0;
+    if (count && !window.confirm(`${template.name} replaces the ${count} page${count === 1 ? '' : 's'} in this design. The current version stays in the version list, so you can restore it. Continue?`)) {
+      return;
+    }
+    apply.mutate(template);
+  };
 
   const ordered = templates;
 
@@ -238,9 +271,9 @@ export function TemplatesPane({ convId }: { convId: string | null }) {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-4">
         <p className="mb-4 max-w-[70ch] text-[12px] leading-relaxed text-dim">
-          Pick a look. It sets the colours, typeface, corner shape and elevation for this design, and the atoms
-          follow: same markup, new skin. The Design system pane keeps the numbers, and "Update design" there asks
-          the agent to rebuild the pages against them.
+          Pick a look and it lands whole: the colours, typeface, corners and elevation for this design, plus its
+          pages, written into the folder and previewed in the canvas. The atoms follow from the same variables.
+          "Update design" in the Design system pane is only for asking the agent to rebuild pages by hand.
         </p>
 
         <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
@@ -251,7 +284,7 @@ export function TemplatesPane({ convId }: { convId: string | null }) {
               active={template.id === templateId}
               mode={mode}
               busy={apply.isPending}
-              onApply={() => apply.mutate(template)}
+              onApply={() => onPick(template)}
             />
           ))}
         </div>

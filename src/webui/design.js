@@ -243,6 +243,27 @@ function writeFile(dir, relPath, content) {
   return true;
 }
 
+// Write a file into a design even when it does not exist yet. `writeFile` is an
+// editor: it only touches files the canvas already shows. Applying a template
+// has to create pages that were never there, so this one resolves the target
+// through the same guard, makes the directories, and refuses anything that would
+// land outside the folder (the guard covers `..` and dot segments).
+function createFile(dir, relPath, content) {
+  if (!dir) return null;
+  const rel = String(relPath || '').replace(/\\/g, '/');
+  if (!rel || rel.startsWith('/') || rel.endsWith('/')) return null;
+  if (rel.split('/').some((seg) => !seg || seg.startsWith('.'))) return null;
+  const target = path.join(dir, rel);
+  if (!target.startsWith(dir + path.sep) || path.isAbsolute(rel)) return null;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, String(content ?? ''), 'utf8');
+    return rel;
+  } catch {
+    return null;
+  }
+}
+
 // Rename a canvas file in place. `toName` is the new base name; the extension
 // is kept from the source so a page stays a page. Returns the new relative
 // path, or null when the source is missing, the name is unsafe or it collides.
@@ -367,4 +388,4 @@ Working style
 - When refining, change only what was asked and keep the rest stable.
 - Finish with a short note: what you made, the key decisions, and one or two things worth trying next.`;
 
-module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, branch, writeFile, rename, remove, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, viewHint, VERSIONS, COMPARE };
+module.exports = { designsRoot, designDir, ensureDir, listFiles, listVersions, snapshot, snapshotFrom, restore, branch, writeFile, createFile, rename, remove, loadCompare, compareFiles, clearCompare, writeCompare, saveCompare, elementEditHint, sign, verifySig, resolveArtifact, ARTIFACT_CSP, DESIGN_HINT, viewHint, VERSIONS, COMPARE };

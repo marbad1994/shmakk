@@ -1338,6 +1338,32 @@ function createApi(app) {
       pages,
     };
   });
+  // Write a set of pages into the design in one step. This is what applying a
+  // template uses: the pages are computed in the app (src/templates/library.ts)
+  // and land here as files, so the same code that draws the gallery also writes
+  // the site. One snapshot covers the whole set, so the person can undo the
+  // switch and get their previous design back.
+  add('POST', '/api/design/:id/pages', ({ params, body }) => {
+    const conv = designConv(params.id);
+    if (conv.run) throw new HttpError(409, 'wait for the current run to finish');
+    const raw = body && Array.isArray(body.pages) ? body.pages : null;
+    if (!raw || !raw.length) throw new HttpError(400, 'no pages to write');
+    if (raw.length > 50) throw new HttpError(400, 'too many pages at once');
+    const dir = design.ensureDir(conv.id);
+    const written = [];
+    for (const page of raw) {
+      const rel = String((page && page.path) || '');
+      const content = String((page && page.content) || '');
+      if (!/\.html?$/i.test(rel)) throw new HttpError(400, `not a page: ${rel || '(no path)'}`);
+      if (content.length > 400_000) throw new HttpError(400, `page too large: ${rel}`);
+      const ok = design.createFile(dir, rel, content);
+      if (!ok) throw new HttpError(400, `cannot write ${rel}`);
+      written.push(rel);
+    }
+    const version = design.snapshot(dir, 'applied a template', 'you');
+    app.broadcast({ t: 'design.changed', convId: conv.id });
+    return { ok: true, written, version: version && version.n };
+  });
   add('GET', '/api/design/:id/file', ({ params, query }) => {
     const conv = designConv(params.id);
     const hit = design.resolveArtifact(app.artifactSecret, conv.id, design.sign(app.artifactSecret, conv.id), String(query.path || ''));
