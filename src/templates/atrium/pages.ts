@@ -36,7 +36,6 @@ import {
   sectionHead,
   split,
   stack,
-  subhead,
   table,
   workCard,
 } from '../page-kit';
@@ -54,7 +53,7 @@ const FOOTER = [
 /** A rounded plate standing in for a project photograph. */
 function plate(glyph: string, caption: string): string {
   return stack(
-    3,
+    2,
     el(
       'div',
       {
@@ -68,7 +67,6 @@ function plate(glyph: string, caption: string): string {
       },
       icon(glyph, 44),
     ) + meta(caption),
-    { gap: 2 },
   );
 }
 
