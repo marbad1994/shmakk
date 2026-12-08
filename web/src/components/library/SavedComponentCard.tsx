@@ -10,15 +10,20 @@ import type { ResolvedComponentTheme } from '../../../../src/lib/component-theme
 /**
  * One saved component in the library drawer.
  *
- * The row is three separate affordances, not one:
- *   - the thumbnail and the name preview it, at a size the drawer row cannot;
+ * The row is two or three affordances, never one that surprises:
+ *   - the thumbnail and the name add the component to the canvas, because in a
+ *     side panel beside the page the click that means "I want this" is add;
  *   - the pencil opens it in the editor; and
- *   - the plus drops it onto the canvas, which is what most clicks want.
+ *   - a plus repeats the add for people who read the row as a label.
  *
- * They are siblings inside a plain row rather than a button wrapping buttons,
- * so each one is its own tab stop and its own accessible name. Nothing here
- * names a colour: every surface, border and ink comes from the design's own
- * `--library-*` values, which `drawerThemeStyle` derives from its tokens.
+ * `onPreview` is optional on purpose: the drawer does not pass it, so no eye
+ * action and no detail window compete with the page. The component page preview
+ * keeps using the pane's own card.
+ *
+ * They are siblings inside a plain row rather than a button wrapping buttons, so
+ * each one is its own tab stop and its own accessible name. Nothing here names a
+ * colour: every surface, border and ink comes from the `--library-*` values,
+ * which follow the app's light or dark palette.
  */
 
 const initialsOf = (name: string): string =>
@@ -40,7 +45,11 @@ export interface SavedComponentCardProps {
   canAdd?: boolean;
   /** First rows mount their preview immediately; the rest wait to scroll in. */
   eager?: boolean;
-  onPreview(component: SavedComponentEntry): void;
+  /**
+   * Open the big detail view. Omitted in the drawer, where the row adds
+   * instead; when absent the eye action is not rendered at all.
+   */
+  onPreview?(component: SavedComponentEntry): void;
   onEdit(component: SavedComponentEntry): void;
   onAdd?(component: SavedComponentEntry): void;
 }
@@ -57,15 +66,24 @@ export function SavedComponentCard({
 }: SavedComponentCardProps) {
   const when = componentWhen(component.updatedAt || component.createdAt);
   const meta = [component.category, when].filter(Boolean).join(' · ');
+  // The row's own click. With a place to add, that is what it does; without
+  // one, it falls back to the detail view the caller did provide.
+  const activate = onAdd ?? onPreview;
+  const activateLabel = onAdd
+    ? canAdd
+      ? `Add ${component.name} to the canvas`
+      : `Open a design first, then add ${component.name}`
+    : `Preview ${component.name}`;
 
   return (
     <li>
       <div className="group flex items-center gap-1 rounded-lg border border-transparent px-1 py-1 transition-colors hover:border-[var(--library-border)] hover:bg-[var(--library-hover)] focus-within:border-[var(--library-border)] focus-within:bg-[var(--library-hover)]">
         <button
           type="button"
-          onClick={() => onPreview(component)}
-          title={`Preview ${component.name}`}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--library-accent)]"
+          onClick={() => activate?.(component)}
+          disabled={!activate || (onAdd ? !canAdd : false)}
+          title={activateLabel}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--library-accent)] disabled:cursor-not-allowed disabled:opacity-60"
         >
           <ComponentThumbnail
             markup={component.markup}
@@ -84,17 +102,19 @@ export function SavedComponentCard({
         </button>
 
         <span className="flex shrink-0 items-center">
-          <Tip label="Preview">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Preview ${component.name}`}
-              onClick={() => onPreview(component)}
-              className={ACTION_CLASS}
-            >
-              <Eye />
-            </Button>
-          </Tip>
+          {onPreview ? (
+            <Tip label="Preview">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Preview ${component.name}`}
+                onClick={() => onPreview(component)}
+                className={ACTION_CLASS}
+              >
+                <Eye />
+              </Button>
+            </Tip>
+          ) : null}
           <Tip label="Edit this component">
             <Button
               variant="ghost"

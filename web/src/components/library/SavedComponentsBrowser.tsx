@@ -20,11 +20,15 @@ import type { ComponentThemeMode, ResolvedComponentTheme } from '../../../../src
  * This is the section the drawer leads with, because "where did the thing I just
  * saved go" was the question the drawer could not answer before. It reads the
  * same `/api/components` list the components pane writes, so anything saved
- * anywhere appears here, and it offers the two things a saved component is for:
- * a preview (the real render, at a size worth looking at) and an edit (the same
- * window, opened straight into the markup editor). A third action drops it onto
- * the canvas, which stamps `data-component` so bulk replacement can find it
- * again later.
+ * anywhere appears here, and offers the two things a saved component is for in
+ * a side panel: add it to the page, or open it in the editor. The big preview
+ * belongs to the component page, which is where someone looks at a component;
+ * here a click adds it and leaves the drawer open.
+ *
+ * `previewOnClick` exists for the component page and for tests: with it off (the
+ * drawer's setting) the row and its thumbnail add the component instead of
+ * opening the detail view, and the eye action disappears, so nothing in the
+ * drawer opens a modal behind the page being edited.
  *
  * The detail view is `ComponentDetailModal` rather than a second implementation:
  * the pane, this browser and the modal all show the same component the same way.
@@ -41,6 +45,11 @@ export interface SavedComponentsBrowserProps {
   query?: string;
   /** Add the component to the page being designed. */
   onInsert?(component: SavedComponentEntry): void;
+  /**
+   * Does a click on the row open the detail view? Off by default: in the drawer
+   * a click adds. Turn it on only where the big preview is the point.
+   */
+  previewOnClick?: boolean;
   className?: string;
 }
 
@@ -57,6 +66,7 @@ export function SavedComponentsBrowser({
   mode = 'light',
   query = '',
   onInsert,
+  previewOnClick = false,
   className,
 }: SavedComponentsBrowserProps) {
   const { entries, categories, isLoading, error, isEmpty, skipped, refetch } = useSavedComponents(query);
@@ -147,7 +157,7 @@ export function SavedComponentsBrowser({
               tokensCss={tokensCss}
               canAdd={Boolean(convId) && Boolean(onInsert)}
               eager={index < 2}
-              onPreview={openPreview}
+              onPreview={previewOnClick ? openPreview : undefined}
               onEdit={openEdit}
               onAdd={onInsert ? add : undefined}
             />

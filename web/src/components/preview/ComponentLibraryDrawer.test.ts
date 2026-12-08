@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { DRAWER_TOKENS, appDrawerThemeStyle, appDrawerThemeVars } from '../../../../src/styles/tokens';
 import {
   LIBRARY_MAX_WIDTH,
   LIBRARY_MIN_WIDTH,
@@ -75,4 +76,39 @@ describe('component library drawer', () => {
 
 afterEach(() => {
   delete (globalThis as { localStorage?: Storage }).localStorage;
+});
+
+describe('drawer chrome follows the app palette', () => {
+  const luminance = (hex: string): number | null => {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => c / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  it('gives the panel a dark surface in dark mode and a light one in light mode', () => {
+    const dark = appDrawerThemeStyle('dark');
+    const light = appDrawerThemeStyle('light');
+
+    expect(dark['--library-surface-muted']).not.toBe(light['--library-surface-muted']);
+    expect(luminance(dark['--library-surface-muted']) ?? 1).toBeLessThan(0.2);
+    expect(luminance(light['--library-surface-muted']) ?? 0).toBeGreaterThan(0.8);
+    // Ink inverts too, or a dark panel would carry dark text.
+    expect(luminance(dark['--library-text']) ?? 0).toBeGreaterThan(0.7);
+    expect(luminance(light['--library-text']) ?? 1).toBeLessThan(0.3);
+  });
+
+  it('derives every piece of chrome from the palette, never from a literal', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const vars = appDrawerThemeVars(mode);
+      for (const name of Object.values(DRAWER_TOKENS)) {
+        expect(vars[name], `${mode} ${name}`).toBeTruthy();
+      }
+      // Hover and accent wash are mixed from the panel, so they stay tinted
+      // instead of jumping to a fixed grey.
+      expect(vars['--library-hover']).not.toBe(vars['--library-surface']);
+      expect(luminance(vars['--library-border'])).not.toBeNull();
+    }
+  });
 });

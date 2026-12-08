@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, GripVertical, Plus, Search, Shapes, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
@@ -11,12 +11,11 @@ import { useSavedComponents } from '@/features/component-library';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tip } from '@/components/ui/tooltip';
-import { ComponentDetailModal } from '@/components/design/ComponentDetailModal';
-import { saveComponent, type SavedComponent } from '@/api/componentApi';
+import { useAppThemeMode } from '@/components/library/useAppTheme';
 import { cn } from '@/lib/utils';
 import { useDesign } from '@/store/design';
 import { resolveComponentTheme, type ComponentThemeMode } from '../../../../src/lib/component-theme/theme-resolver';
-import { drawerThemeStyle } from '../../../../src/styles/tokens';
+import { appDrawerThemeStyle } from '../../../../src/styles/tokens';
 
 /**
  * The component library, as a drawer beside the page being designed.
@@ -28,12 +27,17 @@ import { drawerThemeStyle } from '../../../../src/styles/tokens';
  * "Edit on canvas" and "Layers" in the preview toolbar, not a rail or a wide
  * labelled toggle eating the side of the screen.
  *
- * Every item is previewed through the design's own colours, and the drawer
- * chrome does the same. The design system tokens are reduced to the nine
+ * Every item is previewed through the design's own colours, while the drawer
+ * chrome follows the app: the design system tokens are reduced to the nine
  * `--component-*` variables by `resolveComponentTheme`, and `src/styles/tokens`
- * maps those to the `--library-*` variables this file styles against, so the
- * panel, header, rows and hover states follow each design's palette instead of
- * a stale beige.
+ * maps the GUI palette for the current mode to the `--library-*` variables this
+ * file styles against. The panel therefore goes dark with the app instead of
+ * staying cream, and the previews stay in the design's palette.
+ *
+ * A click adds. Preview is not a drawer action any more, because the drawer sits
+ * beside the page it is filling: the component page is where a component is
+ * looked at, the drawer is where it is picked up. Clicking a row inserts it on
+ * the canvas and leaves the drawer open for the next one.
  */
 
 /** The drawer may not get narrower, or the canvas stops being usable. */
@@ -135,7 +139,11 @@ export interface ComponentLibraryDrawerProps {
   onToggle: () => void;
   /** Clamped to the 320 to 360 range; the layout owns the remembered value. */
   width?: number;
-  /** Components are written for light surfaces; pass 'dark' for a dark design. */
+  /**
+   * Preview mode. Omit it to follow the app's own light or dark theme, which is
+   * the right answer almost always: the drawer is app chrome. Pass it only when
+   * a caller really does know better.
+   */
   mode?: ComponentThemeMode;
   className?: string;
 }
@@ -145,16 +153,18 @@ export function ComponentLibraryDrawer({
   open,
   onToggle,
   width = LIBRARY_DEFAULT_WIDTH,
-  mode = 'light',
+  mode: modeProp,
   className,
 }: ComponentLibraryDrawerProps) {
   const requestInsert = useDesign((s) => s.requestInsert);
   const setPane = useDesign((s) => s.setPane);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
-  const qc = useQueryClient();
-  // The built-in atom or preset the detail view is showing, or null.
-  const [detail, setDetail] = useState<LibraryItem | null>(null);
+  // The app's palette decides the chrome and the default preview mode. A prop
+  // still wins, so a caller previewing a dark design inside a light app can say
+  // so, but the drawer itself never assumes light.
+  const appMode = useAppThemeMode();
+  const mode: ComponentThemeMode = modeProp ?? appMode;
 
   // Same query key as the system pane, so opening either one is a cache hit
   // instead of a second round trip.
@@ -176,8 +186,9 @@ export function ComponentLibraryDrawer({
   // there is one answer to "what do components look like in this design".
   const theme = useMemo(() => resolveComponentTheme(tokenData?.tokens, { mode }), [tokenData, mode]);
   const surface = theme.variables['--component-surface'];
-  // The drawer's own chrome, on the same design palette as the previews.
-  const chrome = useMemo(() => drawerThemeStyle(theme), [theme]);
+  // The drawer's own chrome, on the app palette: light app, light panel; dark
+  // app, dark panel. Previews keep the design's colours above.
+  const chrome = useMemo(() => appDrawerThemeStyle(mode), [mode]);
 
   const groups = useMemo<LibraryGroup[]>(() => {
     // Saved components are not rows in this list. They get the browser with a
@@ -247,34 +258,6 @@ export function ComponentLibraryDrawer({
     [convId, requestInsert, setPane],
   );
 
-  // Editing a built-in atom or preset writes the person's own component: the
-  // catalogue is preset data, so a change becomes a saved piece instead.
-  const saveAsComponent = async (c: SavedComponent) => {
-    const { component } = await saveComponent({
-      name: c.name,
-      category: c.category,
-      description: c.description,
-      tags: c.tags,
-      markup: c.markup,
-    });
-    void qc.invalidateQueries({ queryKey: ['components'] });
-    toast.success(`Saved ${component.name}`);
-    return component;
-  };
-
-  const detailComponent: SavedComponent | null = detail
-    ? {
-        id: `lib-${detail.kind}-${detail.id}`,
-        name: detail.name,
-        category: detail.category,
-        description: detail.description,
-        tags: detail.tags,
-        markup: detail.markup,
-        createdAt: 0,
-        updatedAt: 0,
-      }
-    : null;
-
   // Closed the drawer is gone from the layout entirely: the compact icon
   // button in the preview toolbar (next to Layers and Edit on canvas) is the
   // only open/close control, so nothing is left taking up the screen.
@@ -291,155 +274,132 @@ export function ComponentLibraryDrawer({
       )}
       style={{ ...chrome, width: clampLibraryWidth(width) }}
     >
-      <>
-          <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--library-border)] px-2.5 py-1.5">
-            <Shapes className="size-3.5 shrink-0 text-[var(--library-text-muted)]" />
-            <h2 className="truncate text-[12px] font-semibold text-[var(--library-text)]">Components</h2>
-            <span className="rounded-full bg-[var(--library-surface)] px-1.5 text-[10.5px] tabular-nums text-[var(--library-text-muted)] opacity-70">
-              {query ? `${matches}/${total}` : total}
-            </span>
-            <Tip label="Collapse the library">
-              <Button variant="ghost" size="icon-sm" aria-label="Collapse the component library" aria-expanded onClick={onToggle} className="ml-auto text-[var(--library-text-muted)] hover:bg-[var(--library-hover)] hover:text-[var(--library-text)]">
-                <ChevronRight />
-              </Button>
-            </Tip>
-          </div>
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--library-border)] px-2.5 py-1.5">
+        <Shapes className="size-3.5 shrink-0 text-[var(--library-text-muted)]" />
+        <h2 className="truncate text-[12px] font-semibold text-[var(--library-text)]">Components</h2>
+        <span className="rounded-full bg-[var(--library-surface)] px-1.5 text-[10.5px] tabular-nums text-[var(--library-text-muted)] opacity-70">
+          {query ? `${matches}/${total}` : total}
+        </span>
+        <Tip label="Collapse the library">
+          <Button variant="ghost" size="icon-sm" aria-label="Collapse the component library" aria-expanded onClick={onToggle} className="ml-auto text-[var(--library-text-muted)] hover:bg-[var(--library-hover)] hover:text-[var(--library-text)]">
+            <ChevronRight />
+          </Button>
+        </Tip>
+      </div>
 
-          <div className="shrink-0 space-y-1.5 border-b border-[var(--library-border)] px-2.5 py-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--library-text-muted)]" />
-              <Input
-                ref={searchRef}
-                aria-label="Search components and tags"
-                placeholder="Search components, tags"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    e.stopPropagation();
-                    setQuery('');
-                  }
-                }}
-                className="h-8 border-[var(--library-border)] bg-[var(--library-surface)] pr-7 pl-7 text-[12px] text-[var(--library-text)] placeholder:text-[var(--library-text-muted)] focus:border-[var(--library-accent)] focus:ring-[var(--library-accent-soft)]"
-              />
+      <div className="shrink-0 space-y-1.5 border-b border-[var(--library-border)] px-2.5 py-2">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--library-text-muted)]" />
+          <Input
+            ref={searchRef}
+            aria-label="Search components and tags"
+            placeholder="Search components, tags"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setQuery('');
+              }
+            }}
+            className="h-8 border-[var(--library-border)] bg-[var(--library-surface)] pr-7 pl-7 text-[12px] text-[var(--library-text)] placeholder:text-[var(--library-text-muted)] focus:border-[var(--library-accent)] focus:ring-[var(--library-accent-soft)]"
+          />
+          {query ? (
+            <button
+              type="button"
+              aria-label="Clear the search"
+              onClick={() => {
+                setQuery('');
+                searchRef.current?.focus();
+              }}
+              className="absolute right-1.5 top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded text-[var(--library-text-muted)] hover:bg-[var(--library-hover)] hover:text-[var(--library-text)]"
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
+        <p className="flex items-center gap-1.5 text-[10.5px] leading-snug text-[var(--library-text-muted)] opacity-70">
+          <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: 'var(--library-accent)' }} />
+          {theme.fromDesignSystem ? 'Previewed in this design' : 'No design colours yet, using shmakk colours'}
+        </p>
+      </div>
+
+      <div id="component-library" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-6">
+        <SavedComponentsBrowser
+          convId={convId}
+          theme={theme}
+          tokens={tokenData?.tokens}
+          tokensCss={tokensCss}
+          mode={mode}
+          query={query}
+          onInsert={(component) => {
+            requestInsert(component.markup, { componentId: component.id });
+            setPane('preview');
+          }}
+        />
+
+        <section aria-label="Built-in components">
+          {shown.map((group) => (
+            <section key={group.id}>
+              <GroupHeader label={group.label} count={group.items.length} />
+              <ul className="grid gap-0.5">
+                {group.items.map((item) => (
+                  <li key={`${group.id}:${item.id}`}>
+                    <button
+                      type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.effectAllowed = 'copy';
+                        e.dataTransfer.setData(ITEM_MIME, JSON.stringify({ id: item.id, markup: item.markup }));
+                        if (item.kind === 'atom') e.dataTransfer.setData(ATOM_MIME, JSON.stringify({ id: item.id, markup: item.markup }));
+                        e.dataTransfer.setData('text/html', item.markup);
+                        e.dataTransfer.setData('text/plain', item.name);
+                      }}
+                      onDragEnd={(e) => {
+                        // A fling that nothing accepted still adds it, the
+                        // same bargain the atom palette makes.
+                        if (e.dataTransfer.dropEffect === 'none') insert(item);
+                      }}
+                      onClick={() => insert(item)}
+                      title={`${item.name}, click to add, drag to place`}
+                      className="group flex w-full items-center gap-2 rounded-lg border border-transparent px-1.5 py-1 text-left transition-colors hover:border-[var(--library-border)] hover:bg-[var(--library-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--library-accent)]"
+                    >
+                      <span
+                        aria-hidden
+                        className="h-9 w-14 shrink-0 overflow-hidden rounded-md border border-[var(--library-border)]"
+                        style={{ background: surface }}
+                      >
+                        <Thumb markup={item.markup} tokensCss={tokensCss} themeCss={theme.cssText} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12px] leading-tight font-medium text-[var(--library-text)]">{item.name}</span>
+                        <span className="block truncate text-[10.5px] leading-snug text-[var(--library-text-muted)]">
+                          {item.description || categoryLabel(item.category)}
+                        </span>
+                      </span>
+                      <GripVertical aria-hidden className="size-3 shrink-0 text-[var(--library-text-muted)] opacity-0 transition-opacity group-hover:opacity-100" />
+                      <Plus aria-hidden className="size-3 shrink-0 text-[var(--library-text-muted)] opacity-0 transition-opacity group-hover:opacity-100" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+
+          {!shown.length ? (
+            <div className="grid justify-items-center gap-1.5 px-4 py-10 text-center">
+              <Shapes className="size-5 text-[var(--library-text-muted)]" />
+              <p className="text-[12px] font-medium text-[var(--library-text)]">Nothing matches</p>
+              <p className="text-[11px] leading-snug text-[var(--library-text-muted)]">Try another word, or clear the search.</p>
               {query ? (
-                <button
-                  type="button"
-                  aria-label="Clear the search"
-                  onClick={() => {
-                    setQuery('');
-                    searchRef.current?.focus();
-                  }}
-                  className="absolute right-1.5 top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded text-[var(--library-text-muted)] hover:bg-[var(--library-hover)] hover:text-[var(--library-text)]"
-                >
-                  <X className="size-3.5" />
-                </button>
+                <Button variant="ghost" size="sm" onClick={() => setQuery('')}>
+                  Clear search
+                </Button>
               ) : null}
             </div>
-            <p className="flex items-center gap-1.5 text-[10.5px] leading-snug text-[var(--library-text-muted)] opacity-70">
-              <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: 'var(--library-accent)' }} />
-              {theme.fromDesignSystem ? 'Previewed in this design' : 'No design colours yet, using shmakk colours'}
-            </p>
-          </div>
-
-          <div id="component-library" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-6">
-            <SavedComponentsBrowser
-              convId={convId}
-              theme={theme}
-              tokens={tokenData?.tokens}
-              tokensCss={tokensCss}
-              mode={mode}
-              query={query}
-              onInsert={(component) => {
-                requestInsert(component.markup, { componentId: component.id });
-                setPane('preview');
-              }}
-            />
-
-            <section aria-label="Built-in components">
-              {shown.map((group) => (
-                <section key={group.id}>
-                  <GroupHeader label={group.label} count={group.items.length} />
-                  <ul className="grid gap-0.5">
-                    {group.items.map((item) => (
-                      <li key={`${group.id}:${item.id}`}>
-                        <button
-                          type="button"
-                          draggable
-                          onDragStart={(e) => {
-                            e.dataTransfer.effectAllowed = 'copy';
-                            e.dataTransfer.setData(ITEM_MIME, JSON.stringify({ id: item.id, markup: item.markup }));
-                            if (item.kind === 'atom') e.dataTransfer.setData(ATOM_MIME, JSON.stringify({ id: item.id, markup: item.markup }));
-                            e.dataTransfer.setData('text/html', item.markup);
-                            e.dataTransfer.setData('text/plain', item.name);
-                          }}
-                          onDragEnd={(e) => {
-                            // A fling that nothing accepted still adds it, the
-                            // same bargain the atom palette makes.
-                            if (e.dataTransfer.dropEffect === 'none') insert(item);
-                          }}
-                          onClick={() => setDetail(item)}
-                          title={`${item.name}, click to preview, drag to place`}
-                          className="group flex w-full items-center gap-2 rounded-lg border border-transparent px-1.5 py-1 text-left transition-colors hover:border-[var(--library-border)] hover:bg-[var(--library-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--library-accent)]"
-                        >
-                          <span
-                            aria-hidden
-                            className="h-9 w-14 shrink-0 overflow-hidden rounded-md border border-[var(--library-border)]"
-                            style={{ background: surface }}
-                          >
-                            <Thumb markup={item.markup} tokensCss={tokensCss} themeCss={theme.cssText} />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[12px] leading-tight font-medium text-[var(--library-text)]">{item.name}</span>
-                            <span className="block truncate text-[10.5px] leading-snug text-[var(--library-text-muted)]">
-                              {item.description || categoryLabel(item.category)}
-                            </span>
-                          </span>
-                          <GripVertical aria-hidden className="size-3 shrink-0 text-[var(--library-text-muted)] opacity-0 transition-opacity group-hover:opacity-100" />
-                          <Plus aria-hidden className="size-3 shrink-0 text-[var(--library-text-muted)] opacity-0 transition-opacity group-hover:opacity-100" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ))}
-
-              {!shown.length ? (
-                <div className="grid justify-items-center gap-1.5 px-4 py-10 text-center">
-                  <Shapes className="size-5 text-[var(--library-text-muted)]" />
-                  <p className="text-[12px] font-medium text-[var(--library-text)]">Nothing matches</p>
-                  <p className="text-[11px] leading-snug text-[var(--library-text-muted)]">Try another word, or clear the search.</p>
-                  {query ? (
-                    <Button variant="ghost" size="sm" onClick={() => setQuery('')}>
-                      Clear search
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-            </section>
-          </div>
-
-          <ComponentDetailModal
-            component={detailComponent}
-            open={detail !== null}
-            tokens={tokenData?.tokens}
-            tokensCss={tokensCss}
-            mode={mode}
-            theme={theme}
-            canAddToDesign={Boolean(convId)}
-            onClose={() => setDetail(null)}
-            onAddToDesign={(c) => {
-              if (!convId) {
-                toast.error('Open a design conversation first');
-                return;
-              }
-              requestInsert(c.markup, { componentId: detail?.id });
-              setPane('preview');
-              setDetail(null);
-            }}
-            onSave={saveAsComponent}
-          />
-      </>
+          ) : null}
+        </section>
+      </div>
     </aside>
   );
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import { pageFiles } from '../../src/templates/library';
 import {
   DEFAULT_TEMPLATE_ID,
   TEMPLATE_IDS,
@@ -67,5 +69,30 @@ describe('template registry', () => {
     const swatch = templateSwatch('coastal', 'light');
     expect(swatch.surface).toBe(TEMPLATES.find((t) => t.id === 'coastal')!.palette!.light.surface);
     expect(swatch.accent).toMatch(/^#/);
+  });
+
+  /**
+   * A template's palette only names colours and shape. The scale every page kit
+   * element is written against (space, type, weight, radius, shadow) comes from
+   * the design system sheet, and it has to travel inside the document: the page
+   * is opened in a sandboxed frame and exported on its own, so a folder relative
+   * `<link>` is not enough.
+   */
+  it('inlines the design system scales into every page document', () => {
+    const sheet = fs.readFileSync(new URL('../../src/design-system/tokens.css', import.meta.url), 'utf8');
+    const names = [...sheet.matchAll(/^\s*(--ds-[a-z0-9-]+):/gm)].map((match) => match[1]);
+    expect(names.length).toBeGreaterThan(80);
+
+    for (const template of TEMPLATES) {
+      const files = pageFiles(template.id);
+      expect(files.length, template.id).toBeGreaterThan(0);
+      for (const file of files) {
+        for (const name of names) {
+          if (!file.content.includes(name)) {
+            throw new Error(`${template.id}/${file.path} is missing ${name} from the design system sheet`);
+          }
+        }
+      }
+    }
   });
 });

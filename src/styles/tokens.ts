@@ -17,8 +17,11 @@
  */
 
 import {
+  COMPONENT_THEME_TOKENS,
   COMPONENT_THEME_VARS,
+  GUI_PALETTE,
   mixColors,
+  type ComponentThemeMode,
   type ResolvedComponentTheme,
 } from '../lib/component-theme/theme-resolver';
 
@@ -58,7 +61,39 @@ const ACCENT_WASH = 0.14;
  * the drawer on the design's colours instead of reintroducing a default.
  */
 export function drawerThemeVars(theme: ResolvedComponentTheme): Record<string, string> {
-  const vars = theme.variables;
+  return drawerVarsFrom(theme.variables);
+}
+
+/**
+ * `--library-*` values for the app's own palette in one mode.
+ *
+ * The drawer is app chrome, not part of the page being designed, so its panel,
+ * header, rows and inputs must follow the GUI's light or dark theme. Deriving
+ * them from the open design (as `drawerThemeVars` does) made a dark app show a
+ * cream sidebar whenever the design had no dark colours, or whenever the design
+ * palette happened to be light.
+ */
+export function appDrawerThemeVars(mode: ComponentThemeMode = 'light'): Record<string, string> {
+  const palette = GUI_PALETTE[mode === 'dark' ? 'dark' : 'light'];
+  const vars: Record<string, string> = {};
+  for (const token of COMPONENT_THEME_TOKENS) {
+    const value = palette[token];
+    if (value) vars[COMPONENT_THEME_VARS[token]] = value;
+  }
+  return drawerVarsFrom(vars);
+}
+
+/** The app palette's drawer chrome, ready for `style={...}`. */
+export function appDrawerThemeStyle(mode: ComponentThemeMode = 'light'): Record<string, string> {
+  return appDrawerThemeVars(mode);
+}
+
+/**
+ * The shared body of both generators: one `--component-*` map in, one
+ * `--library-*` map out. Nothing here names a colour, so a caller cannot
+ * reintroduce a literal by passing a palette that has one.
+ */
+function drawerVarsFrom(vars: Record<string, string>): Record<string, string> {
   const surface = vars[COMPONENT_THEME_VARS.surface] || vars[COMPONENT_THEME_VARS.surfaceMuted];
   const text = vars[COMPONENT_THEME_VARS.text] || vars[COMPONENT_THEME_VARS.textMuted];
   const border = vars[COMPONENT_THEME_VARS.border] || text;
@@ -67,7 +102,7 @@ export function drawerThemeVars(theme: ResolvedComponentTheme): Record<string, s
   return {
     [DRAWER_TOKENS.surface]: surface,
     // The panel is the surface nudged toward the ink, so it stays in the
-    // design's hue family whether that design is warm, cool or monochrome.
+    // palette's hue family whether that palette is warm, cool or monochrome.
     [DRAWER_TOKENS.surfaceMuted]: mixColors(surface, text, PANEL_TINT),
     [DRAWER_TOKENS.raised]: surface,
     [DRAWER_TOKENS.border]: border,

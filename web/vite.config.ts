@@ -36,5 +36,8 @@ export default defineConfig({
       '/ws': { target: backend.replace(/^http/, 'ws'), ws: true, headers: auth },
     },
   },
-  test: { environment: 'node', include: ['src/**/*.test.ts'] },
+  // `css: true` keeps `?raw` CSS imports (the design system sheet) returning
+  // their text in tests. With the default, vitest stubs every `.css` import and
+  // the sheet a rendered page carries silently reads as an empty string.
+  test: { environment: 'node', include: ['src/**/*.test.ts'], css: true },
 });

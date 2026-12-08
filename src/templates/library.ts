@@ -34,6 +34,10 @@ import {
 import type { TemplatePage } from './page-types';
 import type { TemplateId } from './_registry';
 import { themeVariables } from './_registry';
+// The base scale (space, type, weight, radius, shadows) that every page kit
+// element is written against. Inlined into each rendered document below, so a
+// page stands on its own instead of inheriting a sheet the folder may not have.
+import baseTokens from '../design-system/tokens.css?raw';
 import * as atrium from './atrium/pages';
 import * as blueprint from './blueprint/pages';
 import * as ledger from './ledger/pages';
@@ -411,9 +415,12 @@ export function pagesFor(id: TemplateId): TemplatePage[] {
 }
 
 /**
- * A page as a standalone document: the design system's tokens, then the
- * template's `--ds-*` variables for both modes, so the page reads correctly even
- * when it is opened on its own and follows the viewer's colour scheme.
+ * A page as a standalone document: the design system's own sheet first (the
+ * space, type, weight, radius and shadow scales, plus the `--component-*`
+ * aliases), then the template's `--ds-*` variables for both modes, so the page
+ * reads correctly even when it is opened on its own and follows the viewer's
+ * colour scheme. The template wins over the base sheet: same specificity, later
+ * in the cascade.
  */
 export function renderDocument(page: TemplatePage, id: TemplateId): string {
   const light = themeVariables(id, 'light');
@@ -431,6 +438,7 @@ export function renderDocument(page: TemplatePage, id: TemplateId): string {
 <title>${escapeHtml(page.name)}</title>
 <link rel="stylesheet" href="tokens.css">
 <style>
+${baseTokens}
 :root{${decls(light)}}
 @media (prefers-color-scheme: dark){:root{${decls(dark)}}}
 html,body{margin:0;padding:0;background:var(--ds-surface);color:var(--ds-text);}
