@@ -418,6 +418,7 @@ async function runSubAgent({
   sessionId = null,    // for session journaling / file-touch recording
   scope = null,
   onChunk = null,      // optional: forward each write() chunk live (for GUI progress)
+  confirmTool: userConfirm = null,  // caller's policy (yes-files / review / user prompt)
 }) {
   // Step 1: figure out which skill file to load.
   // Explicit `skill` param wins; otherwise map role → skill via ROLE_TO_SKILL;
@@ -453,11 +454,14 @@ async function runSubAgent({
   const bufWrite = (s) => { lines.push(s); if (onChunk) { try { onChunk(s); } catch {} } };
   let toolCount = 0;
 
-  // Sub-agents: auto-accept safe and uncertain tools within their domain.
-  // Unsafe tools (delete, dangerous shell) are rejected to prevent surprises.
-  const confirmTool = async ({ safety }) => {
+  // Sub-agents inherit the caller's approval policy (yes-files, review mode,
+  // unattended automations) so the user's main settings apply here too. When
+  // the caller supplies none — a bare runTeam() call — fall back to the legacy
+  // rule: accept everything except unsafe tools.
+  const confirmTool = async (req) => {
     toolCount++;
-    return safety !== 'unsafe';
+    if (userConfirm) return userConfirm(req);
+    return req.safety !== 'unsafe';
   };
 
   const teamDescription = topology === 'pipeline'
@@ -526,6 +530,7 @@ async function runSubAgent({
       model,
       sessionId,
       scope,
+      spinner: false,
     });
   };
 
@@ -631,7 +636,7 @@ Be specific. No fluff. No restating the task.`,
 // ── Main entry point ──────────────────────────────────────────────────────────
 
 // Run agents sequentially with handoffs — each agent sees prior outputs.
-async function runPipelineAgents({ agents, overallInput, roots, signal, mcpManager, write, emit = null, model = null, sessionId = null, scope = null }) {
+async function runPipelineAgents({ agents, overallInput, roots, signal, mcpManager, write, emit = null, model = null, sessionId = null, scope = null, confirmTool = null }) {
   const handoffs = [];
   const results = [];
   const startTime = Date.now();
@@ -656,6 +661,7 @@ async function runPipelineAgents({ agents, overallInput, roots, signal, mcpManag
       model,
       sessionId,
       scope,
+      confirmTool,
       onChunk: emit ? (chunk) => emit({ type: 'team_agent_output', index: results.length, role: a.role, chunk }) : null,
     });
 
@@ -684,7 +690,7 @@ async function runPipelineAgents({ agents, overallInput, roots, signal, mcpManag
 }
 
 // Run agents simultaneously via Promise.all.
-async function runParallelAgents({ agents, overallInput, roots, signal, mcpManager, write, emit = null, model = null, sessionId = null, scope = null }) {
+async function runParallelAgents({ agents, overallInput, roots, signal, mcpManager, write, emit = null, model = null, sessionId = null, scope = null, confirmTool = null }) {
   const startTime = Date.now();
   if (emit) agents.forEach((a, index) => emit({ type: 'team_agent', index, role: a.role, status: 'running' }));
 
@@ -703,6 +709,7 @@ async function runParallelAgents({ agents, overallInput, roots, signal, mcpManag
         model,
         sessionId,
         scope,
+        confirmTool,
         onChunk: emit ? (chunk) => emit({ type: 'team_agent_output', index, role: a.role, chunk }) : null,
       });
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -722,7 +729,7 @@ async function runParallelAgents({ agents, overallInput, roots, signal, mcpManag
 // Returns false → PM declined (caller falls through to single-agent execution).
 // onEvent (optional): structured progress sink for GUI front-ends. When set,
 // progress is reported as objects instead of ANSI text through `write`.
-async function runTeam({ input, roots, write, signal, mcpManager, onEvent = null, model = null, sessionId = null, scope = null }) {
+async function runTeam({ input, roots, write, signal, mcpManager, onEvent = null, model = null, sessionId = null, scope = null, confirmTool = null }) {
   if (!isConfigured()) return false;
   const emit = typeof onEvent === 'function' ? (ev) => { try { onEvent(ev); } catch {} } : null;
 
@@ -772,8 +779,8 @@ async function runTeam({ input, roots, write, signal, mcpManager, onEvent = null
   if (emit) {
     emit({ type: 'team_start', topology, reason, source, agents: agents.map((a) => ({ role: a.role, task: a.task, fileScope: a.fileScope || null, skill: a.skill || null })) });
     const agentResults = topology === 'pipeline'
-      ? await runPipelineAgents({ agents, overallInput: input, roots, signal, mcpManager, write, emit, model: modelName, sessionId, scope })
-      : await runParallelAgents({ agents, overallInput: input, roots, signal, mcpManager, write, emit, model: modelName, sessionId, scope });
+      ? await runPipelineAgents({ agents, overallInput: input, roots, signal, mcpManager, write, emit, model: modelName, sessionId, scope, confirmTool })
+      : await runParallelAgents({ agents, overallInput: input, roots, signal, mcpManager, write, emit, model: modelName, sessionId, scope, confirmTool });
     emit({ type: 'status', label: 'synthesizing results' });
     const summary = await synthesizeResults({ overallInput: input, agentResults, client, signal, model: modelName });
     emit({ type: 'team_summary', content: summary });
@@ -793,8 +800,8 @@ async function runTeam({ input, roots, write, signal, mcpManager, onEvent = null
   // Phase 2: Execute based on topology
   agentOverview.startTeamRun(`team-${Date.now()}`);
   const agentResults = topology === 'pipeline'
-    ? await runPipelineAgents({ agents, overallInput: input, roots, signal, mcpManager, write, model: modelName, sessionId, scope })
-    : await runParallelAgents({ agents, overallInput: input, roots, signal, mcpManager, write, model: modelName, sessionId, scope });
+    ? await runPipelineAgents({ agents, overallInput: input, roots, signal, mcpManager, write, model: modelName, sessionId, scope, confirmTool })
+    : await runParallelAgents({ agents, overallInput: input, roots, signal, mcpManager, write, model: modelName, sessionId, scope, confirmTool });
 
   write('\r\n');
 

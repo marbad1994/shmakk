@@ -1389,6 +1389,57 @@ const test = (name, fn) => tests.push({ name, fn });
   test('team: result includes skillUsed field', () => {
     assert.match(teamSrc, /skillUsed: loaded \? wantedSkill : null/);
   });
+
+  test('team: sub-agents inherit the caller approval policy', () => {
+    // The caller's confirmTool (review mode, yes-files, unattended automations)
+    // must reach the sub-agents, otherwise every gated command is declined.
+    assert.match(teamSrc, /confirmTool: userConfirm = null/);
+    assert.match(teamSrc, /if \(userConfirm\) return userConfirm\(req\);/);
+    for (const fn of ['runSubAgent', 'runPipelineAgents', 'runParallelAgents', 'runTeam']) {
+      assert.match(teamSrc, new RegExp(`async function ${fn}\\(\\{[\\s\\S]{0,900}?confirmTool`),
+        `${fn} should accept confirmTool`);
+    }
+    assert.match(teamSrc, /runPipelineAgents\(\{[^}]*confirmTool \}\)/);
+    assert.match(teamSrc, /runParallelAgents\(\{[^}]*confirmTool \}\)/);
+  });
+
+  test('team: sub-agent output never paints the terminal spinner', () => {
+    // Sub-agents write into a buffer that becomes a static GUI log; every
+    // spinner frame (one per 100 ms) would land as another "thinking…" line.
+    assert.match(teamSrc, /spinner: false,/);
+    assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'agent.js'), 'utf8'),
+      /if \(spinner && !taskSpinnerStop\)/);
+  });
+}
+
+// ── webui: streaming chunks are terminal-free ───────────────────────────
+{
+  const fs = require('fs');
+  const path = require('path');
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'webui', 'chat.js'), 'utf8');
+  const { cleanStreamChunk } = require('../src/webui/chat');
+
+  test('webui: team runs use the conversation approval policy', () => {
+    // Without this the sub-agents fall back to "decline everything gated",
+    // so a person never gets asked when the team wants to run a command.
+    assert.match(chatSrc, /await runTeam\(\{[\s\S]{0,400}?confirmTool: this\._confirmTool\(conv, ctrl\),/);
+  });
+
+  test('webui stream: spinner repaints and title updates are dropped', () => {
+    const repaint = '\r\x1b[2m⠋ thinking…\x1b[0m\x1b]0;⠋ thinking — shmakk\x07'
+      + '\r\x1b[2m⠙ thinking…\x1b[0m\x1b]0;⠙ thinking — shmakk\x07';
+    assert.strictEqual(cleanStreamChunk(repaint), '');
+    assert.strictEqual(cleanStreamChunk('done\r\x1b[2m⠹ thinking…\x1b[0m\n'), 'done\n');
+  });
+
+  test('webui stream: the spinner erase sequence leaves no blank line', () => {
+    assert.strictEqual(cleanStreamChunk('\r          \r\rHello'), 'Hello');
+  });
+
+  test('webui stream: real content and CRLF line endings survive', () => {
+    assert.strictEqual(cleanStreamChunk('a\r\nb'), 'a\r\nb');
+    assert.strictEqual(cleanStreamChunk('plain text'), 'plain text');
+  });
 }
 
 // ── correction: case-preserving typo fix ────────────────────────────────

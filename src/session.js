@@ -1191,6 +1191,7 @@ async function runOneSession(opts, registerSession) {
             write: out,
             signal: ctrl.signal,
             mcpManager,
+            confirmTool: makeToolConfirm(opts, ask, out, () => ctrl.abort()),
             taskProfile: routing.taskProfile,
             taskType: routing.taskType,
           });

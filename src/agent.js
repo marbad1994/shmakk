@@ -124,7 +124,7 @@ function dim(s, enabled = true) { return enabled ? `\x1b[2m${s}\x1b[0m` : s; }
 
 // ── Main agent entry point ──────────────────────────────────────────────────
 
-async function runAgent({ input, roots, glossary, confirmTool, write, signal, history = [], profile = 'balanced', colors = true, markdown = true, voiceMode = false, specialistHint = null, mcpManager = null, requireToolUse = false, onEvent = null, model = null, images = null, effort = null, sessionId = null, scope = null }) {
+async function runAgent({ input, roots, glossary, confirmTool, write, signal, history = [], profile = 'balanced', colors = true, markdown = true, voiceMode = false, specialistHint = null, mcpManager = null, requireToolUse = false, onEvent = null, model = null, images = null, effort = null, sessionId = null, scope = null, spinner = true }) {
   // Reasoning effort for reasoning-capable OpenAI-compatible endpoints.
   // Per-request value wins; otherwise fall back to SHMAKK_EFFORT from the CLI.
   const effortLevel = effort || process.env.SHMAKK_EFFORT || null;
@@ -345,8 +345,11 @@ async function runAgent({ input, roots, glossary, confirmTool, write, signal, hi
   let producedAnything = false;
   const runState = { _dsmlLeakRetries: 0 };
   let taskSpinnerStop = null;
+  // The spinner repaints one terminal line with \r. Callers that buffer or
+  // stream `write` (team sub-agents) pass spinner: false — otherwise every
+  // frame lands in the buffer as a separate "thinking…" line.
   const ensureSpinner = () => {
-    if (!taskSpinnerStop) taskSpinnerStop = startSpinner(write, 'thinking');
+    if (spinner && !taskSpinnerStop) taskSpinnerStop = startSpinner(write, 'thinking');
   };
   const stopTaskSpinner = () => {
     if (taskSpinnerStop) { taskSpinnerStop(); taskSpinnerStop = null; }

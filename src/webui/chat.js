@@ -72,6 +72,21 @@ function stripAnsi(s) {
   return String(s || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 }
 
+// Live-streamed chunks can still carry terminal control codes that only make
+// sense in a real terminal: spinner repaints, OSC window-title updates and
+// bare carriage returns that repaint one line in place. The GUI renders the
+// log as static text (with its own spinner), so drop them rather than
+// stacking a "thinking…" line per repaint.
+const SPINNER_FRAMES = /(?:\r\x1b\[2m[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏][^\r\n]*\x1b\[0m)+/g;
+const SPINNER_ERASE = /\r[ \t]+\r\n?/g;
+function cleanStreamChunk(s) {
+  return String(s || '')
+    .replace(SPINNER_FRAMES, '')
+    .replace(SPINNER_ERASE, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\r(?!\n)/g, '');
+}
+
 function trimHistory(history) {
   // Repair first: older versions could persist an image turn in the middle of
   // a tool block, which providers reject on the next request.
@@ -1124,6 +1139,7 @@ class ChatManager {
         handled = await runTeam({
           input: cmd, roots, write, signal: ctrl.signal, mcpManager, model: this._modelFor(conv),
           sessionId: conv.sessionId || null, scope: conv.id,
+          confirmTool: this._confirmTool(conv, ctrl),
           onEvent: (ev) => {
             if (ev.type === 'status') this._activity(conv, ev.label);
             else if (ev.type === 'team_start') {
@@ -1134,8 +1150,10 @@ class ChatManager {
               this._activity(conv, `team of ${ev.agents.length} working`);
             } else if (ev.type === 'team_agent_output' && teamItem && teamItem.agents[ev.index]) {
               const agent = teamItem.agents[ev.index];
-              agent.output = (agent.output || '') + ev.chunk;
-              this.ctx.broadcast({ t: 'delta', convId: conv.id, id: teamItem.id, field: 'output', text: ev.chunk, path: ['agents', ev.index, 'output'] });
+              const chunk = cleanStreamChunk(ev.chunk);
+              if (!chunk) return;
+              agent.output = (agent.output || '') + chunk;
+              this.ctx.broadcast({ t: 'delta', convId: conv.id, id: teamItem.id, field: 'output', text: chunk, path: ['agents', ev.index, 'output'] });
               this._persistSoon(conv);
             } else if (ev.type === 'team_agent' && teamItem && teamItem.agents[ev.index]) {
               const agent = teamItem.agents[ev.index];
@@ -1320,4 +1338,4 @@ class ChatManager {
   }
 }
 
-module.exports = { ChatManager };
+module.exports = { ChatManager, cleanStreamChunk };

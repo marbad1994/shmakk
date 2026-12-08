@@ -414,7 +414,15 @@ function Team({ item }: { item: TeamItem }) {
             </Button>
           </div>
           <div ref={scrollRef} className="max-h-80 overflow-auto px-3 py-2">
-            {agent.output ? <Ansi text={agent.output} /> : <span className="text-[12.5px] text-faint">No output yet…</span>}
+            {agent.output ? (
+              <Ansi text={agent.output} />
+            ) : agent.status === 'running' ? (
+              <span className="inline-flex items-center gap-2 text-[12.5px] text-faint">
+                <Spinner className="size-3" /> Thinking…
+              </span>
+            ) : (
+              <span className="text-[12.5px] text-faint">No output</span>
+            )}
           </div>
         </div>
       ) : null}
