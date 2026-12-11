@@ -10,11 +10,22 @@ const { dispatchBrowser, classifyBrowserCommand } = require('./browser');
 const { dispatchMobile, classifyMobileCommand } = require('./mobile');
 const { dispatchElectron, classifyElectronCommand } = require('./electron');
 const { recordEdit } = require('./edit-tracker');
+const { isImagePath, mimeForFile, normalizeImage } = require('./images');
 const { appendMemory } = require('./memory');
 const { isMutationTool, hashArgs } = require('./guard');
+const windows = require('./services/windows');
 const https = require('https');
 const http = require('http');
 const os = require('os');
+
+// Lazy-load the deliver module (writes to the web UI state dir). Only needed
+// when deliver_file is called; CLI sessions still get a working file + URL.
+let _deliver = null;
+function _getDeliver() {
+  if (_deliver) return _deliver;
+  _deliver = require('./webui/deliver');
+  return _deliver;
+}
 
 // Lazy-load SSH (optional — only required when ssh_* tools are called).
 let _ssh = null;
@@ -165,18 +176,32 @@ const TOOLS = [
   }},
   { type: 'function', function: {
     name: 'browser',
-    description: 'Control a headless browser. Commands: navigate (go to URL), click (CSS selector), type (fill input), read_page (extract page content, links, forms), screenshot (save PNG), evaluate (run JS), select (dropdown), wait (for selector or seconds), scroll (up/down), close.',
+    description: 'Control a headless browser. Commands: show (open the live browser pane in the web UI and navigate to a URL), navigate (go to URL), click (CSS selector), type (fill input), read_page (extract page content, links, forms), screenshot (save PNG), evaluate (run JS), select (dropdown), wait (for selector or seconds), scroll (up/down), close.',
     parameters: {
       type: 'object',
       required: ['command'],
       properties: {
-        command: { type: 'string', enum: ['navigate', 'click', 'type', 'read_page', 'screenshot', 'evaluate', 'select', 'wait', 'scroll', 'close'] },
+        command: { type: 'string', enum: ['show', 'navigate', 'click', 'type', 'read_page', 'screenshot', 'evaluate', 'select', 'wait', 'scroll', 'close'] },
         url: { type: 'string', description: 'URL for navigate' },
         selector: { type: 'string', description: 'CSS selector for click/type/select/wait' },
         text: { type: 'string', description: 'Text to type or option to select' },
         code: { type: 'string', description: 'JavaScript for evaluate' },
         seconds: { type: 'number', description: 'Seconds to wait' },
         direction: { type: 'string', enum: ['up', 'down'], description: 'Scroll direction' },
+      },
+    },
+  }},
+  { type: 'function', function: {
+    name: 'deliver_file',
+    description: 'Give the user a file as a download in chat. Provide either `content` (text) or `data` (base64, for images/binary). Returns `url`, `viewUrl`, and a ready-to-paste `markdown` link; put that markdown link in your reply and the web UI renders it as a download button (images render inline via viewUrl).',
+    parameters: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: { type: 'string', description: 'File name, e.g. report.md or chart.png' },
+        content: { type: 'string', description: 'Text content of the file (for text files)' },
+        data: { type: 'string', description: 'Base64-encoded bytes (for images and binary files)' },
+        mimeType: { type: 'string', description: 'MIME type; inferred from the name when omitted' },
       },
     },
   }},
@@ -321,6 +346,80 @@ const TOOLS = [
       },
     },
   }},
+  { type: 'function', function: {
+    name: 'design_logo',
+    description: 'Draw or change the logo for this design, on the same canvas the person sees in the Logo pane. Shapes: rect, ellipse, line, path, text, image. Use it to build a mark from primitives (a monogram, a geometric mark, a wordmark) instead of writing an SVG file. Call it with op "read" first to see the canvas and the items already on it. The design also carries light, dark and grayscale logo, icon and wordmark variants derived from the base art; pass variantId to edit one, or {"op":"variants"} to re-derive the family. Coordinates are in canvas units (default 512 by 512, origin top left).',
+    parameters: {
+      type: 'object',
+      required: ['ops'],
+      properties: {
+        variantId: { type: 'string', description: 'Edit this variant instead of the base canvas; ids come back in the read result' },
+        ops: {
+          type: 'array',
+          description: 'Applied in order. add/update/remove/reorder/set/clear/text mutate; variants regenerates the family; read only reports.',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['read', 'add', 'update', 'remove', 'reorder', 'set', 'clear', 'text', 'variants'] },
+              id: { type: 'string', description: 'Item id for update/remove/reorder' },
+              to: { type: 'number', description: 'New z-index for reorder: 0 is the bottom, items.length the top (op reorder)' },
+              item: { type: 'object', description: 'The shape: {type, x, y, w, h, fill, stroke, strokeWidth, r, text, size, weight, font, tracking, anchor, href, rotate, opacity, hidden, locked, label}' },
+              patch: { type: 'object', description: 'Fields to change on update' },
+              text: { type: 'string', description: 'Copy for the wordmark (op text)' },
+              width: { type: 'number', description: 'Canvas width (op set)' },
+              height: { type: 'number', description: 'Canvas height (op set)' },
+              background: { type: 'string', description: 'Canvas colour, or null for transparent (op set)' },
+            },
+          },
+        },
+      },
+    },
+  }},
+  { type: 'function', function: {
+    name: 'design_canvas',
+    description: 'Edit the page on the design canvas the way the person does with a mouse: select, move, resize, restyle, align, reorder, duplicate, delete. Start with {"ops":[{"op":"read"}]}: it returns the element tree with refs (r1, r2, ...), page boxes and text, plus a screenshot of the page. Address elements by ref (or a CSS selector). A ref is the id of that element, written into the HTML as data-shmakk-id, so the same ref keeps working after a reload, a later turn or a restart; only a removed element makes one invalid. Changes are written into the HTML file itself, so the live preview, versions and export all update. Coordinates are page pixels from the top left of the document.',
+    parameters: {
+      type: 'object',
+      required: ['ops'],
+      properties: {
+        file: { type: 'string', description: 'HTML file to edit (default: index.html, else the first one)' },
+        shot: { type: 'boolean', description: 'Return a screenshot. Default true for read/inspect, false for batches' },
+        fullPage: { type: 'boolean', description: 'Screenshot the whole page (default true)' },
+        ops: {
+          type: 'array',
+          description: 'Applied in order as one undo step: if any op fails, none are written. read/inspect only report.',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['read', 'inspect', 'style', 'text', 'set', 'move', 'place', 'shift', 'resize', 'back_to_flow', 'align', 'distribute', 'match_size', 'layer', 'copy', 'remove'] },
+              ref: { type: 'string', description: 'Element ref from read, or a CSS selector' },
+              refs: { type: 'array', items: { type: 'string' }, description: 'Several elements (align, distribute, match_size)' },
+              props: { type: 'object', description: 'CSS properties for style, camelCase or dashed; null removes one' },
+              value: { type: 'string', description: 'New text (op text)' },
+              attrs: { type: 'object', description: 'Attributes for set; null removes one' },
+              target: { type: 'string', description: 'Reference element for move, copy, align (to) and layer' },
+              where: { type: 'string', enum: ['before', 'after', 'first', 'last'], description: 'Position relative to target for move and copy' },
+              x: { type: 'number', description: 'Page x for place' },
+              y: { type: 'number', description: 'Page y for place' },
+              dx: { type: 'number', description: 'Horizontal delta for shift' },
+              dy: { type: 'number', description: 'Vertical delta for shift' },
+              width: { type: 'number', description: 'Width in px for resize and match_size' },
+              height: { type: 'number', description: 'Height in px for resize and match_size' },
+              to: { type: 'string', description: 'Element to align or size to (default: the first ref)' },
+              edge: { type: 'string', enum: ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'], description: 'Edge for align' },
+              axis: { type: 'string', enum: ['x', 'y', 'width', 'height', 'both'], description: 'Axis for distribute (x/y) and match_size (width/height/both)' },
+              gap: { type: 'number', description: 'Fixed gap in px for distribute (default: equal gaps)' },
+              how: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'Layer step' },
+              root: { type: 'string', description: 'Subtree to read (ref or selector)' },
+              depth: { type: 'number', description: 'Read depth (default 4)' },
+            },
+          },
+        },
+      },
+    },
+  }},
+  // Desktop window awareness (KDE Plasma): src/services/windows.js
+  ...windows.TOOL_DEFS,
 ];
 
 // Tool safety classification.
@@ -347,10 +446,18 @@ function classifyTool(name, args, mcpManager) {
   if (name === 'browser') return classifyBrowserCommand(args);
   if (name === 'mobile') return classifyMobileCommand(args);
   if (name === 'electron') return classifyElectronCommand(args);
+  if (windows.TOOL_NAMES.has(name)) return windows.classifyWindowsTool(name, args);
   if (name === 'remember') return 'safe';
+  // Drawing on the logo canvas is reversible: the person can undo every step
+  // and nothing leaves the design folder, so it can run without a prompt.
+  if (name === 'design_logo') return 'safe';
+  // Canvas edits are layout changes on a design file the person is already
+  // watching, and every turn snapshots a version first: reversible, so no prompt.
+  if (name === 'design_canvas') return 'safe';
   if (name === 'image_gen') return 'unsafe';       // external API call, costs money
   if (name === 'tts_generate') return 'safe';       // local-only, no network
   if (name === 'video_probe') return 'safe';        // read-only local metadata
+  if (name === 'deliver_file') return 'safe';       // writes only into the user's own state dir
   if (name === 'video_compose') return 'safe';      // local ffmpeg, reads only workspace files
   if (name === 'ssh_run' || name === 'ssh_push' || name === 'ssh_pull') return 'unsafe';
   return 'uncertain';
@@ -368,8 +475,11 @@ function describeTool(name, args, mcpManager) {
   if (name === 'web_search') return `web search: "${(args.query || '').slice(0, 100)}"`;
   if (name === 'fetch_url') return `fetch ${args.url}`;
   if (name === 'remember') return `remember [${args.scope || 'workspace'}/${args.category || 'Notes'}]: ${(args.fact || '').slice(0, 100)}`;
+  if (name === 'deliver_file') return `deliver ${args.name || 'file'}`;
+  if (windows.TOOL_NAMES.has(name)) return windows.describeWindowsTool(name, args);
   if (name === 'browser') {
     const cmd = args.command || '';
+    if (cmd === 'show') return `browser show ${args.url || ''}`;
     if (cmd === 'navigate') return `browser navigate ${args.url || ''}`;
     if (cmd === 'click') return `browser click ${args.selector || ''}`;
     if (cmd === 'type') return `browser type into ${args.selector || ''}`;
@@ -399,6 +509,16 @@ function describeTool(name, args, mcpManager) {
     if (cmd === 'connect') return `electron connect port ${args.debugPort || 9222}`;
     return `electron ${cmd}`;
   }
+  if (name === 'design_logo') {
+    const ops = Array.isArray(args.ops) ? args.ops : [{ op: args.op }];
+    const kinds = [...new Set(ops.map((o) => String((o && o.op) || '?')))].join(', ');
+    return `design_logo: ${kinds || 'read'}`;
+  }
+  if (name === 'design_canvas') {
+    const ops = Array.isArray(args.ops) ? args.ops : [];
+    const kinds = [...new Set(ops.map((o) => String((o && o.op) || '?')))].join(', ');
+    return `design_canvas: ${kinds || 'read'}`;
+  }
   if (name === 'image_gen') return `image_gen: "${(args.prompt || '').slice(0, 80)}" (${args.size || '1024x1024'})`;
   if (name === 'tts_generate') return `tts_generate: "${(args.text || '').slice(0, 80)}" (voice: ${args.voice || 'af_heart'})`;
   if (name === 'video_probe') return `video_probe ${args.path || ''}`;
@@ -408,6 +528,11 @@ function describeTool(name, args, mcpManager) {
   if (name === 'ssh_pull') return `ssh_pull ${args.host || ''}:${args.src || ''} → ${args.dest || ''}`;
   return `${name} ${JSON.stringify(args).slice(0, 80)}`;
 }
+
+// Optional observer for shell commands the agent runs (makkros use it to
+// decide when to offer themselves). Set by src/webui/makkros.js.
+let commandObserver = null;
+function setCommandObserver(fn) { commandObserver = typeof fn === 'function' ? fn : null; }
 
 function runCmd(cwd, cmd, signal) {
   return new Promise((resolve) => {
@@ -433,7 +558,7 @@ function runCmd(cwd, cmd, signal) {
   });
 }
 
-async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager) {
+async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager, scope) {
   if (signal && signal.aborted) return { error: 'aborted' };
   const safety = classifyTool(name, args, mcpManager);
 
@@ -466,28 +591,28 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager) 
     if (!p) return { error: 'path outside workspace' };
     try {
       const buf = fs.readFileSync(p);
-      const ext = path.extname(p).toLowerCase();
 
-      // Image files: return as base64 for vision-capable providers.
+      // Image files: return as base64 for vision-capable providers. Formats the
+      // provider cannot read (bmp, tiff, ico, avif, heic, svg) are converted to
+      // png first; if that is impossible the image is described in words only.
       // Mode-specific sub-reads don't apply to images — always return full.
-      const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg']);
-      const MIME_MAP = {
-        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-        '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
-        '.svg': 'image/svg+xml',
-      };
-      if (IMAGE_EXTS.has(ext)) {
+      if (isImagePath(p)) {
         const maxImageBytes = 2 * 1024 * 1024; // 2 MB binary (~2.7 MB base64)
         const slice = buf.length > maxImageBytes ? buf.subarray(0, maxImageBytes) : buf;
         const b64 = slice.toString('base64');
+        const normalized = await normalizeImage({
+          name: path.basename(p),
+          mimeType: mimeForFile(p, slice),
+          data: b64,
+          dataLength: b64.length,
+          truncated: buf.length > maxImageBytes,
+        });
+        const notes = [];
+        if (normalized.convertedFrom) notes.push(`converted from ${normalized.convertedFrom}`);
+        if (normalized.unsupported) notes.push(`${normalized.mimeType || 'unknown format'} cannot be shown to the model${normalized.reason ? ` (${normalized.reason})` : ''}`);
         return {
-          content: `[Image: ${path.basename(p)} — ${buf.length} bytes${buf.length > maxImageBytes ? ' (truncated to 2MB for display)' : ''}]`,
-          images: [{
-            mimeType: MIME_MAP[ext],
-            data: b64,
-            dataLength: b64.length,
-            truncated: buf.length > maxImageBytes,
-          }],
+          content: `[Image: ${path.basename(p)} — ${buf.length} bytes${buf.length > maxImageBytes ? ' (truncated to 2MB for display)' : ''}${notes.length ? ` — ${notes.join('; ')}` : ''}]`,
+          images: normalized.unsupported ? [] : [normalized],
         };
       }
 
@@ -551,7 +676,7 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager) 
     const oldContent = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null;
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, args.content ?? '');
-    recordEdit({ filePath: p, oldContent, newContent: args.content ?? '', tool: 'write_file' });
+    recordEdit({ filePath: p, oldContent, newContent: args.content ?? '', tool: 'write_file', scope });
     return { ok: true };
   }
   if (name === 'edit_file') {
@@ -568,7 +693,7 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager) 
       if (second !== -1) return { error: 'old_string is ambiguous; appears multiple times' };
       const updated = content.slice(0, first) + newString + content.slice(first + oldString.length);
       fs.writeFileSync(p, updated);
-      recordEdit({ filePath: p, oldContent: content, newContent: updated, tool: 'edit_file' });
+      recordEdit({ filePath: p, oldContent: content, newContent: updated, tool: 'edit_file', scope });
       return { ok: true, replaced: 1 };
     } catch (e) { return { error: String(e.message) }; }
   }
@@ -586,7 +711,10 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager) 
   }
   if (name === 'run') {
     // run from the first root as cwd
-    return await runCmd(roots[0], args.cmd, signal);
+    const out = await runCmd(roots[0], args.cmd, signal);
+    // Makkros watch commands for their "when should this be offered" rule.
+    try { if (commandObserver) commandObserver({ cmd: String(args.cmd || ''), cwd: roots[0], scope }); } catch {}
+    return out;
   }
   if (name === 'web_search') {
     return await webSearch(args.query, args.max_results, signal);
@@ -603,6 +731,9 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager) 
   if (name === 'electron') {
     return await dispatchElectron(args);
   }
+  if (windows.TOOL_NAMES.has(name)) {
+    return await windows.dispatchWindows(name, args);
+  }
   if (name === 'remember') {
     const r = appendMemory({
       category: args.category,
@@ -614,77 +745,53 @@ async function dispatchTool(name, args, roots, confirmTool, signal, mcpManager) 
       ? { ok: true, saved_to: r.path, line: r.line }
       : { error: r.error };
   }
+  if (name === 'deliver_file') {
+    try {
+      const d = _getDeliver().create({
+        name: args.name,
+        content: args.content,
+        data: args.data,
+        mimeType: args.mimeType,
+      });
+      return {
+        ok: true,
+        url: d.url,
+        viewUrl: d.viewUrl,
+        filename: d.name,
+        mimeType: d.mimeType,
+        size: d.size,
+        markdown: d.markdown,
+        hint: 'Paste the `markdown` link into your reply so the user gets a download button.',
+      };
+    } catch (e) {
+      return { error: `deliver_file failed: ${e.message}` };
+    }
+  }
+  if (name === 'design_logo') return designLogo(roots, args);
+  if (name === 'design_canvas') return designCanvas(roots, args);
   if (name === 'image_gen') {
-    const apiKey = process.env.SHMAKK_OPENAI_API_KEY;
-    if (!apiKey) return { error: 'SHMAKK_OPENAI_API_KEY env var is not set' };
     const prompt = String(args.prompt || '').trim();
     if (!prompt) return { error: 'prompt is required' };
-    const size = args.size || '1024x1024';
-    const quality = args.quality || 'standard';
-    const style = args.style || 'vivid';
-    const outputPath = args.outputPath || path.join(os.tmpdir(), `shmakk-img-${Date.now()}.png`);
-
-    const body = JSON.stringify({
-      model: 'dall-e-3',
-      prompt,
-      n: 1,
-      size,
-      quality,
-      style,
-      response_format: 'b64_json',
-    });
-
-    const postData = await new Promise((resolve, reject) => {
-      const url = new URL('https://api.openai.com/v1/images/generations');
-      const req = https.request({
-        hostname: url.hostname,
-        path: url.pathname,
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        timeout: 120000,
-      }, (res) => {
-        let data = '';
-        res.on('data', (chunk) => { data += chunk; });
-        res.on('end', () => {
-          try {
-            const json = JSON.parse(data);
-            if (res.statusCode >= 400) {
-              reject(new Error(`OpenAI API error ${res.statusCode}: ${(json.error && json.error.message) || data.slice(0, 200)}`));
-              return;
-            }
-            resolve(json);
-          } catch (e) {
-            reject(new Error(`Failed to parse OpenAI response: ${data.slice(0, 200)}`));
-          }
-        });
-      });
-      req.on('error', reject);
-      req.on('timeout', () => { req.destroy(); reject(new Error('OpenAI API request timed out after 120s')); });
-      req.write(body);
-      req.end();
-    });
-
-    const b64 = postData.data && postData.data[0] && postData.data[0].b64_json;
-    if (!b64) return { error: 'No image data in OpenAI response' };
-    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    fs.writeFileSync(outputPath, Buffer.from(b64, 'base64'));
-    recordEdit({ filePath: outputPath, oldContent: null, newContent: `[binary image ${(b64.length * 0.75) | 0} bytes]`, tool: 'image_gen' });
-    return {
-      ok: true,
-      imagePath: outputPath,
-      prompt,
-      size,
-      revised_prompt: postData.data[0].revised_prompt || prompt,
-      images: [{
-        mimeType: 'image/png',
-        data: b64,
-        dataLength: b64.length,
-        truncated: false,
-      }],
-    };
+    const studio = require('./webui/design-studio');
+    const target = studio.imageStatus();
+    if (!target.configured) return { error: target.hint };
+    const root = roots && roots.length ? roots[0] : process.cwd();
+    const rel = String(args.outputPath || '').trim();
+    const inside = rel ? within(roots, rel) : null;
+    const dir = inside ? path.dirname(inside) : root;
+    try {
+      const made = await studio.generateImage({ dir, prompt, size: args.size, name: args.name });
+      const abs = path.join(dir, made.path);
+      return {
+        path: abs,
+        relativePath: path.relative(root, abs).split(path.sep).join('/'),
+        model: made.model,
+        revisedPrompt: made.revisedPrompt,
+        hint: 'The image is saved in the design folder. Reference it from HTML with the relative path, or place it on the logo canvas with design_logo (op add, item {type:"image", href:"<relativePath>", x, y, w, h}).',
+      };
+    } catch (e) {
+      return { error: `image generation failed: ${e.message}` };
+    }
   }
   if (name === 'tts_generate') {
     const text = String(args.text || '').trim();
@@ -1084,12 +1191,83 @@ function parseXmlParamValue(raw) {
   return v;
 }
 
+
+// ── design_logo ────────────────────────────────────────────────────────────
+// The logo canvas belongs to a design conversation, so this tool only answers
+// inside one: the root is the conversation's design folder (designsRoot/<id>).
+
+function designRoot(roots) {
+  if (!Array.isArray(roots) || roots.length !== 1) return null;
+  let designsRoot;
+  try { designsRoot = require('./webui/design').designsRoot(); } catch { return null; }
+  const abs = path.resolve(roots[0]);
+  return path.dirname(abs) === path.resolve(designsRoot) ? abs : null;
+}
+
+function designLogo(roots, args) {
+  const dir = designRoot(roots);
+  if (!dir) return { error: 'design_logo only works in a design conversation' };
+  const doc = require('./webui/logo-doc');
+  let current = doc.readDoc(dir);
+  const ops = Array.isArray(args.ops) ? args.ops : Array.isArray(args.op) ? [args] : [];
+  if (!ops.length) return { error: 'ops is required' };
+  const variantId = typeof args.variantId === 'string' && args.variantId ? args.variantId : null;
+  const kindOf = (o) => String((o && o.op) || '').toLowerCase();
+  const wantsVariants = ops.some((o) => kindOf(o) === 'variants');
+  const mutating = ops.filter((o) => kindOf(o) !== 'read' && kindOf(o) !== 'variants');
+  let touched = [];
+  try {
+    if (wantsVariants) {
+      current = doc.writeDoc(dir, { ...current, variants: doc.generateVariants(current) });
+    }
+    if (mutating.length) {
+      const applied = doc.applyOps(current, mutating, variantId);
+      current = applied.doc;
+      touched = applied.touched;
+      doc.writeDoc(dir, current);
+    }
+  } catch (e) {
+    return { error: e.message };
+  }
+  const assets = [];
+  try { assets.push(...require('./webui/design-studio').listAssets(dir).map((a) => a.path)); } catch {}
+  const active = variantId ? current.variants.find((v) => v.id === variantId) : null;
+  const art = active || current;
+  return {
+    width: art.width,
+    height: art.height,
+    background: art.background,
+    variantId: active ? active.id : null,
+    touched,
+    items: art.items.map((it) => (it.type === 'text' ? it : { ...it })),
+    variants: current.variants.map((v) => ({ id: v.id, name: v.name, kind: v.kind, theme: v.theme, width: v.width, height: v.height, items: v.items.length })),
+    assets,
+    hint: 'The person sees this immediately in the Logo pane. Radial marks read better than straight edges at small sizes; keep the mark inside the middle 80% of the canvas. This design now carries light, dark and grayscale logo, icon and wordmark variants: pass variantId to edit one, or add an op {"op":"variants"} to re-derive the whole family from the base art.',
+  };
+}
+
+// ── design_canvas ──────────────────────────────────────────────────────────
+// The agent's half of the preview canvas: a real browser loads the design page
+// and the ops run against its DOM (see webui/design-canvas.js).
+
+async function designCanvas(roots, args) {
+  const dir = designRoot(roots);
+  if (!dir) return { error: 'design_canvas only works in a design conversation' };
+  const canvas = require('./webui/design-canvas');
+  try {
+    return await canvas.apply(dir, args || {});
+  } catch (e) {
+    return { error: `design_canvas failed: ${String((e && e.message) || e).split('\n')[0]}` };
+  }
+}
+
 module.exports = {
   TOOLS,
   classifyTool,
   describeTool,
   dispatchTool,
   runCmd,
+  setCommandObserver,
   normalizeToolCalls,
   applyRoundToolBudget,
   within,

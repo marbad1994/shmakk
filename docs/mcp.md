@@ -1,6 +1,6 @@
 # shmakk MCP
 
-shmakk can connect to Model Context Protocol servers over stdio and expose their tools to the agent.
+shmakk can connect to Model Context Protocol servers over stdio or HTTP (Streamable HTTP) and expose their tools to the agent.
 
 ## Configuration
 
@@ -9,7 +9,7 @@ Config files are loaded from:
 1. `.shmakk/mcp.json` in the workspace
 2. `~/.config/shmakk/mcp.json` globally
 
-Example:
+### stdio
 
 ```json
 {
@@ -30,18 +30,54 @@ Example:
 }
 ```
 
+### HTTP with bearer token
+
+```json
+{
+  "mcpServers": {
+    "remote": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_TOKEN}"
+      },
+      "safety": "uncertain",
+      "timeout": 30000,
+      "disabled": false
+    }
+  }
+}
+```
+
+For a bare token, `bearerToken` is a shortcut that expands to `Authorization: Bearer <token>`. An explicit `Authorization` header wins when both are present:
+
+```json
+{
+  "mcpServers": {
+    "remote": {
+      "url": "https://mcp.example.com/mcp",
+      "bearerToken": "${MCP_TOKEN}"
+    }
+  }
+}
+```
+
 Fields:
 
 | Field | Purpose |
 |-------|---------|
-| `command` | Executable to spawn |
-| `args` | Command arguments |
-| `env` | Extra environment variables; `${NAME}` is interpolated from the current environment |
+| `command` | Executable to spawn (stdio) |
+| `args` | Command arguments (stdio) |
+| `env` | Extra environment variables; `${NAME}` is interpolated from the current environment (stdio) |
+| `url` | HTTP(S) endpoint for a Streamable HTTP server (http) |
+| `headers` | Extra request headers; `${NAME}` is interpolated (http) |
+| `bearerToken` | Shorthand for an `Authorization: Bearer <token>` header (http) |
 | `safety` | Default safety classification for tools: `safe`, `uncertain`, or `unsafe` |
 | `safeTools` | Tool names that are always considered safe |
 | `unsafeTools` | Tool names that always require confirmation |
 | `timeout` | Tool-call timeout in milliseconds |
 | `disabled` | Skip this server when true |
+
+When a server config has `url`, it uses HTTP; otherwise it uses stdio. HTTP servers send each JSON-RPC message as an HTTP POST and accept either a JSON or server-sent-events (SSE) response, and carry the `Mcp-Session-Id` header between requests when the server issues one.
 
 ## Status
 

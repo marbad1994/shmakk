@@ -45,15 +45,23 @@ function makePrompter(pty, write, opts = {}) {
         } catch {}
       }
 
+      // Dismiss (not just cancel) the notification once the terminal answers,
+      // so it does not linger in the notification centre.
+      const dismissNotif = () => {
+        if (!notifResult) return;
+        if (typeof notifResult.close === 'function') notifResult.close();
+        if (typeof notifResult.cancel === 'function') notifResult.cancel();
+      };
+
       const release = pty.captureStdin((data) => {
         for (const ch of data.toString('utf8')) {
           const code = ch.charCodeAt(0);
           if (!buf && (ch === 'y' || ch === 'Y')) {
-            if (notifResult) notifResult.cancel();
+            dismissNotif();
             return finishYesNo(true);
           }
           if (!buf && (ch === 'n' || ch === 'N')) {
-            if (notifResult) notifResult.cancel();
+            dismissNotif();
             return finishYesNo(false);
           }
           if (!buf && ch === '?') {
@@ -66,6 +74,7 @@ function makePrompter(pty, write, opts = {}) {
             write('\n');
             const ans = buf.trim().toLowerCase();
             if (!ans) {
+              dismissNotif();
               release();
               return resolve(defaultYes);
             }
@@ -75,7 +84,7 @@ function makePrompter(pty, write, opts = {}) {
               write(`${question} ${tag} `);
               return;
             }
-            if (notifResult) notifResult.cancel();
+            dismissNotif();
             release();
             return resolve(ans === 'y' || ans === 'yes');
           }
@@ -83,10 +92,43 @@ function makePrompter(pty, write, opts = {}) {
             if (buf.length) { buf = buf.slice(0, -1); write('\b \b'); }
           } else if (code === 0x03) { // Ctrl-C
             write('^C\n');
-            if (notifResult) notifResult.cancel();
+            dismissNotif();
             release();
             if (onCancel) onCancel();
             return resolve(false);
+          } else if (code >= 0x20) {
+            buf += ch;
+            write(ch);
+          }
+        }
+      });
+    });
+  };
+}
+
+// One line of free text. Resolves with the trimmed line on Enter, or null on
+// Ctrl-C (onCancel is called too).
+function makeLinePrompter(pty, write) {
+  return function askText(question, { onCancel } = {}) {
+    return new Promise((resolve) => {
+      write(question);
+      let buf = '';
+      const release = pty.captureStdin((data) => {
+        for (const ch of data.toString('utf8')) {
+          const code = ch.charCodeAt(0);
+          if (ch === '\r' || ch === '\n') {
+            write('\n');
+            release();
+            return resolve(buf.trim());
+          }
+          if (code === 0x03) {
+            write('^C\n');
+            release();
+            if (onCancel) onCancel();
+            return resolve(null);
+          }
+          if (code === 0x7f || code === 0x08) {
+            if (buf.length) { buf = buf.slice(0, -1); write('\b \b'); }
           } else if (code >= 0x20) {
             buf += ch;
             write(ch);
@@ -113,4 +155,4 @@ function decisionBanner({ input, decision, mode }) {
   return lines.join('\r\n') + '\r\n';
 }
 
-module.exports = { makePrompter, decisionBanner };
+module.exports = { makePrompter, makeLinePrompter, decisionBanner };
